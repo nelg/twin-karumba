@@ -1,5 +1,5 @@
 // Highlights the download for the visitor's system. Without JavaScript all
-// three are shown the same way.
+// four are shown the same way.
 (function () {
   "use strict";
   function detect() {
@@ -10,7 +10,7 @@
       if (/iPhone|iPad/i.test(ua)) return null;
       return ["macos", "macOS"];
     }
-    if (/Android/i.test(ua)) return null;
+    if (/Android/i.test(ua)) return ["android", "Android"];
     if (/Linux/i.test(plat) || /Linux/i.test(ua)) return ["linux", "Linux"];
     return null;
   }
