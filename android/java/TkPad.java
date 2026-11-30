@@ -1,6 +1,7 @@
 package nz.ogilvie.twinkarumba;
 
 import android.app.Activity;
+import android.media.AudioManager;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.InputDevice;
@@ -29,6 +30,17 @@ class TkPad implements View.OnGenericMotionListener {
                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
         }
+    }
+
+    /** Keys the phone itself should handle (volume), not the game. */
+    static boolean systemKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+            || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE;
+    }
+
+    /** Volume buttons set the media volume, which our sound plays on. */
+    static void volumeKeys(Activity a) {
+        a.setVolumeControlStream(AudioManager.STREAM_MUSIC);
     }
 
     static int remap(int keyCode) {
