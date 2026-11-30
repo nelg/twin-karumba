@@ -21,8 +21,10 @@ cd "$(dirname "$0")/.."
 
 SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:?set ANDROID_HOME to the Android SDK}}
 NDK=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:?set ANDROID_NDK_HOME to the Android NDK}}
-BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
-PLATFORM=$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)
+# newest stable build-tools and platform (a preview platform like android-37.2-beta3
+# would make an APK that only installs on preview phones)
+BT=$(ls -d "$SDK"/build-tools/* | grep -E '/[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+PLATFORM=$(ls -d "$SDK"/platforms/android-* | grep -E 'android-[0-9]+$' | sort -V | tail -1)
 ANDROID_JAR=$PLATFORM/android.jar
 TARGET_SDK=${PLATFORM##*android-}
 MIN_SDK=26 # Android 8.0: AAudio (sound) needs it
