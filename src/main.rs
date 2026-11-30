@@ -772,10 +772,15 @@ async fn main() {
                 if numpad {
                     touch::draw_code_screen(code, *t);
                 }
-                // Android: say so on the title if the sound didn't start
+                // Android: what the sound output is doing (bottom of the title screen)
                 let snd = audio::status();
-                if !snd.is_empty() && !snd.starts_with("AAUDIO") {
-                    draw_text_px_centered(&snd.to_uppercase(), SCREEN_W / 2.0, SCREEN_H - 14.0, 1.0, Color::new(1.0, 0.5, 0.5, 1.0), None);
+                if !snd.is_empty() && !numpad {
+                    // for now always shown, to track down phones with no sound
+                    let ok = snd.starts_with("AAUDIO");
+                    let c = if ok { Color::new(0.6, 0.9, 0.6, 1.0) } else { Color::new(1.0, 0.5, 0.5, 1.0) };
+                    let master = if music_on { "" } else { "  (SOUND OFF)" };
+                    let paused = if audio::app_paused() { "  (APP PAUSED)" } else { "" };
+                    draw_text_px_centered(&format!("{}{master}{paused}", snd.to_uppercase()), SCREEN_W / 2.0, SCREEN_H - 14.0, 1.0, c, Some(BLACK));
                 }
             }
             Screen::Name { queue, name, t, .. } => {

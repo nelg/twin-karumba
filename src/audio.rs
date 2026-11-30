@@ -34,6 +34,12 @@ pub fn set_app_paused(paused: bool) {
     }
 }
 
+/// Android: the app is in the background (the mixer is waiting).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn app_paused() -> bool {
+    APP_PAUSED.load(Ordering::Relaxed)
+}
+
 /// True once after the app came back from the background.
 pub fn take_resumed() -> bool {
     RESUMED.swap(false, Ordering::Relaxed)
