@@ -30,7 +30,10 @@ fn pal(i: usize) -> Pal {
         2 => (["#d8f4ff", "#6ac8ff"], ["#3a86d8", "#2a60aa", "#1c3e7a", "#10224a"]),
         3 => (["#fff0b0", "#ffb840"], ["#e07a22", "#b0521a", "#7a3412", "#4a1c0a"]),
         4 => (["#f0dcff", "#c08aff"], ["#8a5ad8", "#6a3cb0", "#482480", "#2a1250"]),
-        _ => (["#dcfff4", "#5ae8c0"], ["#22b090", "#188470", "#0e5a4e", "#06362e"]),
+        5 => (["#dcfff4", "#5ae8c0"], ["#22b090", "#188470", "#0e5a4e", "#06362e"]),
+        6 => (["#ffffff", "#bff4ff"], ["#9ad8f0", "#68aede", "#3e7cb8", "#1e4a80"]), // ice
+        7 => (["#ffd2a0", "#f08a4a"], ["#c8542a", "#9a3a1e", "#6c2414", "#40120a"]), // mars
+        _ => (["#e8eef8", "#a8b4c8"], ["#7a8498", "#5a6276", "#3e4456", "#262a38"]), // city
     };
     Pal { rim: [hex(rim[0]), hex(rim[1])], body: [hex(body[0]), hex(body[1]), hex(body[2]), hex(body[3])] }
 }
@@ -85,7 +88,7 @@ impl Terrain {
         let w = CHUNK_W;
         let h = SCREEN_H as usize;
         let mut px = vec![0u8; w * h * 4];
-        let pals: Vec<Pal> = (0..6).map(pal).collect();
+        let pals: Vec<Pal> = (0..crate::level::PALETTES.len()).map(pal).collect();
         let x0 = chunk * CHUNK_W;
         let lw = level.ground_y.len();
         for lx in 0..w {
@@ -177,6 +180,48 @@ impl Terrain {
                             put(cy + k, pals[p].body[0]);
                         }
                     }
+                }
+            }
+        }
+        // ---- interior metal walls (`%` tiles: the base maze) ----
+        for lx in 0..w {
+            let x = x0 + lx;
+            if x >= lw {
+                break;
+            }
+            let c = (x as f32 / TILE) as usize;
+            for r in 0..level.rows {
+                if !level.wall_tile(c, r) {
+                    continue;
+                }
+                let y0 = ((r + 1) as f32 * TILE) as i32;
+                let y1 = ((r + 2) as f32 * TILE) as i32;
+                // bevel: light top/left edges, dark bottom/right edges where the wall meets open air
+                let open_up = r == 0 || !level.wall_tile(c, r - 1);
+                let open_down = !level.wall_tile(c, r + 1);
+                let open_left = c == 0 || !level.wall_tile(c - 1, r);
+                let open_right = !level.wall_tile(c + 1, r);
+                let fx = x as f32 - c as f32 * TILE;
+                for y in y0..y1.min(h as i32) {
+                    let fy = y - y0;
+                    let mut col = if (x / 45 + (y as usize) / 45) % 2 == 0 { [92, 100, 126] } else { [84, 92, 118] };
+                    if x % 45 == 0 || y % 45 == 0 {
+                        col = [62, 68, 90];
+                    }
+                    if (x % 45 == 4 || x % 45 == 40) && (y % 45 == 4 || y % 45 == 40) {
+                        col = [170, 176, 200]; // rivets
+                    }
+                    if open_up && fy < 2 {
+                        col = if fy == 0 { [196, 202, 222] } else { [150, 156, 178] };
+                    } else if open_down && (y1 - 1 - y) < 3 {
+                        col = if (x / 6) % 2 == 0 { [250, 200, 60] } else { [40, 36, 50] }; // hazard stripe
+                    } else if open_left && fx < 2.0 {
+                        col = [170, 176, 200];
+                    } else if open_right && fx > TILE - 2.0 {
+                        col = [50, 54, 74];
+                    }
+                    let i = (y as usize * w + lx) * 4;
+                    px[i..i + 4].copy_from_slice(&[col[0], col[1], col[2], 255]);
                 }
             }
         }

@@ -3,6 +3,8 @@
  "player": {
   "bullet_speed": 1600,
   "fire_interval": 0.1,
+  "fuel_per_shot": 0.002,
+  "_fuel_per_shot": "each bullet and each bomb uses 0.2% of a full tank; the laser uses none",
   "scale": 0.8,
   "max_bullets_on_screen": 5,
   "_bullets": "cannon fires while held; no new shot while 5 of this player's bullets are on screen",
@@ -39,6 +41,10 @@
   "laser": {
    "_rule": "pickup; replaces bullets; beam while fire held, instant hit on the first target or terrain straight ahead",
    "dwell_to_kill": 0.1,
+   "green_kill_time_factor": 0.5,
+   "overheat_after_s": 3.0,
+   "cooldown_s": 10.0,
+   "_overheat": "3 s of continuous fire overheats it: bullets for 10 s. Letting go earlier resets it",
    "instant_kill": [
     "balloon"
    ],
@@ -286,9 +292,20 @@
   "extra_life_every": 30000,
   "hoist_time_s": 1.6,
   "hoist_max_height": 152,
-  "armour_bullet_hits": 2,
-  "boss_core_hp": 30,
-  "boss_pod_hp": 6
+  "armour_bullet_hits": 2
+ },
+ "fighter_l2": {
+  "_note": "level 2 fighters: wander at random, stay until destroyed, fire one aimed shot every 3-8 s with the nose glowing first",
+  "fire_every_s": [3.0, 8.0],
+  "warn_glow_s": 0.7,
+  "speed_factor": 0.8
+ },
+ "laser_bank": {
+  "_note": "end of level 1. Only its core (the back, facing left) takes hits; bombs count 3",
+  "hits_to_kill": 40,
+  "idle_s": 1.6,
+  "telegraph_s": 0.6,
+  "beam_s": 1.4
  },
  "title": {
   "_note": "logo: chrome (style A) or sunset (style C)",

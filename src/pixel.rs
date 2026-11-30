@@ -1,7 +1,7 @@
 //! Small pixel-art helpers:
 //! - `Canvas`: paints placeholder sprites in code (art px) for enemies that don't have
 //!   art yet (fuel depot, flak gun, radar, ceiling turret, mine, rocks, pilot, supply
-//!   crate, the Base Core boss), with the same dark rim as the real sprites.
+//!   crate, clouds), with the same dark rim as the real sprites.
 //! - a soft glow texture for additive blending,
 //! - the 5x5 HUD font from hud/src/hudfont.py.
 
@@ -161,9 +161,7 @@ pub struct Placeholders {
     pub rock: Strip,
     pub pilot: Strip,
     pub cache: Strip,
-    pub boss: Strip,
-    pub boss_pod: Strip,
-    pub boss_core: Strip,
+    pub cloud: Strip,
 }
 
 pub fn make_placeholders() -> Placeholders {
@@ -274,60 +272,24 @@ pub fn make_placeholders() -> Placeholders {
         c.outline();
         c
     };
-    // Base Core: a 160x280 armoured fortress face with a slot for the core.
-    let boss = {
-        let mut c = Canvas::new(480, 284);
-        c.rect(30, 0, 450, 284, rgb(0x3a4060));
-        for y in (0..284).step_by(24) {
-            c.rect(30, y, 450, 1, rgb(0x262a44));
-        }
-        for x in (30..480).step_by(32) {
-            c.rect(x, 0, 1, 284, rgb(0x262a44));
-        }
-        // stepped armour plates at the front
-        slab(&mut c, 10, 20, 40, 244, rgb(0xb0b8d8), rgb(0x6a7498), rgb(0x30365a));
-        slab(&mut c, 0, 60, 20, 164, rgb(0xd0d8f0), rgb(0x8a94b8), rgb(0x3a4064));
-        // hazard stripes
-        for y in (24..260).step_by(8) {
-            c.rect(44, y, 4, 4, rgb(0xffd24a));
-        }
-        // core slot
-        c.rect(4, 118, 30, 48, rgb(0x0e0c1a));
-        // red lights
-        for y in [40, 240] {
-            c.circle(30.0, y as f32, 4.0, rgb(0xff3a5a));
-            c.circle(29.0, y as f32 - 1.0, 1.5, rgb(0xffc0c8));
-        }
-        c.outline();
-        c
-    };
-    let boss_pod = |fire: bool| {
-        let mut c = Canvas::new(40, 28);
-        c.rect(0, 10, 18, 3, rgb(0xa0a4c0));
-        c.rect(0, 16, 18, 3, rgb(0xa0a4c0));
-        if fire {
-            c.circle(2.0, 11.5, 4.0, rgb(0xffe070));
-            c.circle(2.0, 17.5, 4.0, rgb(0xffe070));
-        }
-        c.circle(26.0, 14.0, 12.0, rgb(0xd04a7a));
-        c.circle(22.0, 10.0, 5.0, rgb(0xff9ac0));
-        c.circle(26.0, 14.0, 4.0, rgb(0x4a1a3a));
-        c.outline();
-        c
-    };
-    let boss_core = |open: bool, f: i32| {
-        let mut c = Canvas::new(30, 48);
-        if open {
-            let r = 12.0 + (f % 2) as f32;
-            c.circle(15.0, 24.0, r, rgb(0xff5a2a));
-            c.circle(15.0, 24.0, r - 4.0, rgb(0xffd04a));
-            c.circle(13.0, 21.0, 3.0, rgb(0xffffff));
+    // Clouds: soft puffy pixel clouds (two shapes) for the flight home.
+    let cloud = |v: i32| {
+        let mut c = Canvas::new(120, 48);
+        let puffs: &[(f32, f32, f32)] = if v == 0 {
+            &[(22.0, 32.0, 14.0), (42.0, 24.0, 18.0), (66.0, 20.0, 19.0), (88.0, 28.0, 15.0), (102.0, 34.0, 10.0)]
         } else {
-            for i in 0..6 {
-                slab(&mut c, 0, i * 8, 30, 8, rgb(0xd0d8f0), rgb(0x8a94b8), rgb(0x3a4064));
-            }
+            &[(18.0, 34.0, 11.0), (36.0, 26.0, 15.0), (58.0, 30.0, 16.0), (80.0, 22.0, 17.0), (100.0, 32.0, 12.0)]
+        };
+        for &(x, y, r) in puffs {
+            c.circle(x, y + 2.0, r, rgb(0xb8c4e8)); // shade underneath
         }
-        c.outline();
+        for &(x, y, r) in puffs {
+            c.circle(x, y - 1.0, r - 2.0, rgb(0xf4f8ff));
+        }
+        for &(x, y, r) in puffs {
+            c.circle(x - r * 0.3, y - r * 0.4, r * 0.35, rgb(0xffffff));
+        }
+        c.rect(10, 40, 100, 2, [0, 0, 0, 0]);
         c
     };
     Placeholders {
@@ -339,9 +301,7 @@ pub fn make_placeholders() -> Placeholders {
         rock: Strip::new(&[rock]),
         pilot: Strip::new(&[pilot(0), pilot(1)]),
         cache: Strip::new(&[cache]),
-        boss: Strip::new(&[boss]),
-        boss_pod: Strip::new(&[boss_pod(false), boss_pod(true)]),
-        boss_core: Strip::new(&[boss_core(false, 0), boss_core(true, 0), boss_core(true, 1)]),
+        cloud: Strip::new(&[cloud(0), cloud(1)]),
     }
 }
 

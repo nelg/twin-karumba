@@ -22,7 +22,9 @@ mod hud;
 mod level;
 mod music;
 mod pixel;
+mod scores;
 mod terrain;
+mod title;
 mod tuning;
 mod xm;
 
@@ -105,8 +107,32 @@ void main() {
 }"#;
 
 enum Screen {
-    Title { sel: usize, t: f32 },
-    Play { game: Game, paused: bool },
+    /// sel: 0 one player, 1 two players, 2 the level code box
+    Title { sel: usize, t: f32, code: String, bad: f32, start_level: usize },
+    /// lvl: index into the levels (0 = level 1)
+    Play { game: Game, paused: bool, lvl: usize },
+    /// players whose scores made the top 10, still to type a name: (player, score)
+    Name { queue: Vec<(usize, i32)>, name: String, t: f32, marks: Vec<usize> },
+    /// the top-10 board; `marks` are the new entries to light up
+    Board { t: f32, marks: Vec<usize> },
+}
+
+fn title_screen() -> Screen {
+    Screen::Title { sel: 0, t: 0.0, code: String::new(), bad: 0.0, start_level: 1 }
+}
+
+/// Starts level `lvl` (0-based). `carry`: scores from the level before.
+fn start_game(cfg: &tuning::Cfg, levels: &[Level], lvl: usize, two: bool, hiscore: i32, carry: Option<[i32; 2]>) -> Screen {
+    let lvl = lvl.min(levels.len() - 1);
+    Screen::Play { game: Game::new(cfg.clone(), &levels[lvl], two, hiscore, lvl + 1, carry), paused: false, lvl }
+}
+
+/// When the game is over: name entry for anyone on the board, else straight to the board.
+fn after_game(game: &Game, table: &scores::Table) -> Screen {
+    let mut queue: Vec<(usize, i32)> = game.players.iter().filter(|p| p.joined && table.qualifies(p.score)).map(|p| (p.id, p.score)).collect();
+    queue.sort_by(|a, b| b.1.cmp(&a.1));
+    while get_char_pressed().is_some() {} // forget keys typed while playing
+    if queue.is_empty() { Screen::Board { t: 0.0, marks: Vec::new() } } else { Screen::Name { queue, name: String::new(), t: 0.0, marks: Vec::new() } }
 }
 
 /// Keyboard and mouse mapping. In 1-player mode every scheme flies P1.
@@ -176,14 +202,14 @@ fn autopilot(g: &Game, level: &Level) -> Input {
     Input { mx, my, fire: true, bomb: (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None }
 }
 
-fn hiscore_path() -> std::path::PathBuf {
-    // a single-file build keeps the high score next to the executable
+/// Where save files go: next to the executable in a single-file build, else beside assets/.
+fn save_path(name: &str) -> std::path::PathBuf {
     if assets::embedded() {
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
-            return dir.join("hiscore.txt");
+            return dir.join(name);
         }
     }
-    assets::asset_dir().join("..").join("hiscore.txt")
+    assets::asset_dir().join("..").join(name)
 }
 
 #[macroquad::main(conf)]
@@ -207,7 +233,8 @@ async fn main() {
     // ---------------- load ----------------
     let tuning = tuning::Tuning::parse(&assets::read_text("tuning.json"));
     let cfg = tuning::Cfg::from(&tuning);
-    let level = Level::parse(&assets::read_text("levels/level1.txt"));
+    let levels = [Level::parse(&assets::read_text("levels/level1.txt")), Level::parse(&assets::read_text("levels/level2.txt"))];
+    let mut last_lvl = 0usize;
     let sprites = Sprites::load();
     // title logo: "chrome" (default) or "sunset", set by title.logo in tuning.json
     let logo = {
@@ -258,13 +285,15 @@ async fn main() {
     let rt = render_target(1920, 1080);
     rt.texture.set_filter(FilterMode::Nearest);
 
-    let mut hiscore: i32 = std::fs::read_to_string(hiscore_path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(10000);
-    let mut screen = Screen::Title { sel: 0, t: 0.0 };
+    let mut table = scores::Table::load(&save_path("hiscores.txt"), &save_path("hiscore.txt"));
+    let mut hiscore = table.top();
+    let mut screen = title_screen();
     // CRT mode is on by default; TK_CRT=0 starts without it (V or F2 toggles)
     let mut crt_on = std::env::var("TK_CRT").map_or(true, |v| v != "0");
     let mut full = std::env::var("TK_WINDOWED").is_err();
     let mut mouse_mode = false;
     let mut title_cam = 0.0f32;
+    let mut show = title::Show::new();
     let mut rotor: Option<u64> = None;
 
     // test hooks: TK_AUTOPILOT, TK_SHOTS="t:path,t:path", TK_QUIT=seconds, TK_PLAY=1|2
@@ -275,8 +304,11 @@ async fn main() {
         .filter_map(|s| s.split_once(':').and_then(|(t, p)| t.parse().ok().map(|t| (t, p.to_string()))))
         .collect();
     let quit_at: Option<f32> = std::env::var("TK_QUIT").ok().and_then(|s| s.parse().ok());
+    // TK_LEVEL=2 starts on level 2 (with TK_PLAY)
+    let test_level: usize = std::env::var("TK_LEVEL").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     if let Ok(n) = std::env::var("TK_PLAY") {
-        screen = Screen::Play { game: Game::new(cfg.clone(), &level, n == "2", hiscore), paused: false };
+        screen = start_game(&cfg, &levels, test_level - 1, n == "2", hiscore, None);
+        music.level = test_level;
     }
     let fixed_dt = std::env::var("TK_FIXED_DT").is_ok();
     let mut clock = 0.0f32;
@@ -285,18 +317,29 @@ async fn main() {
         let dt = if fixed_dt { 1.0 / 60.0 } else { get_frame_time().min(1.0 / 30.0) };
         clock += dt;
 
+        let lvl = match &screen {
+            Screen::Play { lvl, .. } => *lvl,
+            _ => 0,
+        };
+        let level = &levels[lvl];
+        if lvl != last_lvl {
+            terrain.clear(); // new land to bake
+            last_lvl = lvl;
+        }
+        let typing = matches!(screen, Screen::Name { .. });
+
         // ---------- global keys ----------
         if is_key_pressed(KeyCode::F11) || (is_key_pressed(KeyCode::Enter) && is_key_down(KeyCode::LeftAlt)) {
             full = !full;
             set_fullscreen(full);
         }
-        if is_key_pressed(KeyCode::F2) || is_key_pressed(KeyCode::V) {
+        if is_key_pressed(KeyCode::F2) || (is_key_pressed(KeyCode::V) && !typing) {
             crt_on = !crt_on;
         }
-        if is_key_pressed(KeyCode::M) {
+        if is_key_pressed(KeyCode::M) && !typing {
             mouse_mode = !mouse_mode;
         }
-        if is_key_pressed(KeyCode::N) {
+        if is_key_pressed(KeyCode::N) && !typing {
             music_on = !music_on; // N = all sound on/off
             sfx.audio.set_master(if music_on { 1.0 } else { 0.0 });
         }
@@ -311,72 +354,168 @@ async fn main() {
         // ---------- update ----------
         let mut next: Option<Screen> = None;
         match &mut screen {
-            Screen::Title { sel, t } => {
+            Screen::Title { sel, t, code, bad, start_level } => {
                 *t += dt;
-                title_cam += 45.0 * dt;
+                *bad -= dt;
+                title_cam += title::SCROLL * dt;
+                show.update(dt, &levels[0], title_cam % (levels[0].width - SCREEN_W * 2.0));
                 if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
-                    *sel = 0;
+                    *sel = sel.saturating_sub(1);
                 }
-                if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
-                    *sel = 1;
+                if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) || is_key_pressed(KeyCode::Tab) {
+                    *sel = (*sel + 1).min(2);
                 }
-                if is_key_pressed(KeyCode::Key1) {
-                    *sel = 0;
-                }
-                if is_key_pressed(KeyCode::Key2) {
-                    *sel = 1;
-                }
-                let start = [KeyCode::Space, KeyCode::Enter, KeyCode::Z, KeyCode::F, KeyCode::Key1, KeyCode::Key2, KeyCode::KpEnter, KeyCode::RightControl]
-                    .iter()
-                    .any(|&k| is_key_pressed(k))
-                    || is_mouse_button_pressed(MouseButton::Left);
-                if start && *t > 0.4 {
-                    sfx.play("checkpoint", 0.7);
-                    next = Some(Screen::Play { game: Game::new(cfg.clone(), &level, *sel == 1, hiscore), paused: false });
+                if *sel == 2 {
+                    // the level code box: type 4 digits
+                    let digits = [
+                        (KeyCode::Key0, KeyCode::Kp0), (KeyCode::Key1, KeyCode::Kp1), (KeyCode::Key2, KeyCode::Kp2), (KeyCode::Key3, KeyCode::Kp3),
+                        (KeyCode::Key4, KeyCode::Kp4), (KeyCode::Key5, KeyCode::Kp5), (KeyCode::Key6, KeyCode::Kp6), (KeyCode::Key7, KeyCode::Kp7),
+                        (KeyCode::Key8, KeyCode::Kp8), (KeyCode::Key9, KeyCode::Kp9),
+                    ];
+                    for (d, &(a, b)) in digits.iter().enumerate() {
+                        if (is_key_pressed(a) || is_key_pressed(b)) && code.len() < 4 {
+                            code.push(char::from(b'0' + d as u8));
+                            sfx.play("cannon", 0.3);
+                        }
+                    }
+                    if is_key_pressed(KeyCode::Backspace) {
+                        code.pop();
+                    }
+                    if code.len() == 4 {
+                        match game::LEVEL_CODES.iter().find(|c| c.1 == code.as_str()) {
+                            Some(&(l, _)) => {
+                                *start_level = l;
+                                *sel = 0;
+                                sfx.play("extra-life", 0.7);
+                            }
+                            None => {
+                                *bad = 1.5;
+                                *start_level = 1;
+                                sfx.play("shield-down", 0.6);
+                            }
+                        }
+                        code.clear();
+                    }
+                } else {
+                    if is_key_pressed(KeyCode::Key1) {
+                        *sel = 0;
+                    }
+                    if is_key_pressed(KeyCode::Key2) {
+                        *sel = 1;
+                    }
+                    let start = [KeyCode::Space, KeyCode::Enter, KeyCode::Z, KeyCode::F, KeyCode::Key1, KeyCode::Key2, KeyCode::KpEnter, KeyCode::RightControl]
+                        .iter()
+                        .any(|&k| is_key_pressed(k))
+                        || is_mouse_button_pressed(MouseButton::Left);
+                    if start && *t > 0.4 {
+                        sfx.play("checkpoint", 0.7);
+                        music.level = *start_level;
+                        next = Some(start_game(&cfg, &levels, *start_level - 1, *sel == 1, hiscore, None));
+                    }
                 }
                 if is_key_pressed(KeyCode::Escape) {
                     break;
                 }
             }
-            Screen::Play { game, paused } => {
+            Screen::Name { queue, name, t, marks } => {
+                *t += dt;
+                while let Some(c) = get_char_pressed() {
+                    let c = c.to_ascii_uppercase();
+                    if (c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '.') && name.chars().count() < scores::MAX_NAME {
+                        name.push(c);
+                    }
+                }
+                if is_key_pressed(KeyCode::Backspace) {
+                    name.pop();
+                }
+                if (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter)) && *t > 0.3 {
+                    let (_, score) = queue.remove(0);
+                    if let Some(at) = table.insert(score, name) {
+                        for m in marks.iter_mut() {
+                            if *m >= at {
+                                *m += 1;
+                            }
+                        }
+                        marks.push(at);
+                    }
+                    table.save(&save_path("hiscores.txt"));
+                    hiscore = table.top();
+                    sfx.play("checkpoint", 0.6);
+                    name.clear();
+                    *t = 0.0;
+                    if queue.is_empty() {
+                        next = Some(Screen::Board { t: 0.0, marks: marks.clone() });
+                    }
+                }
+            }
+            Screen::Board { t, .. } => {
+                *t += dt;
+                title_cam += 45.0 * dt;
+                let skip = [KeyCode::Space, KeyCode::Enter, KeyCode::Escape, KeyCode::RightControl, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k));
+                if *t > 12.0 || (skip && *t > 1.0) {
+                    next = Some(title_screen());
+                }
+            }
+            Screen::Play { game, paused, lvl } => {
                 if is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Pause) {
                     *paused = !*paused;
                 }
                 if is_key_pressed(KeyCode::Escape) {
-                    next = Some(Screen::Title { sel: 0, t: 0.0 });
+                    next = Some(title_screen());
+                }
+                // debug: F4 blows up the laser bank
+                if is_key_pressed(KeyCode::F4) {
+                    game.debug_bank = true;
                 }
                 // debug: F3 swaps to level 2's music (Fifth Rotor) and back
                 if is_key_pressed(KeyCode::F3) {
                     music.level = if music.level == 1 { 2 } else { 1 };
                 }
-                // debug: 1-9 (top row or keypad) jump to that section
+                // debug: 1-9 and 0 (= 10) on the top row or keypad jump to that section
                 let digits = [
                     (KeyCode::Key1, KeyCode::Kp1), (KeyCode::Key2, KeyCode::Kp2), (KeyCode::Key3, KeyCode::Kp3),
                     (KeyCode::Key4, KeyCode::Kp4), (KeyCode::Key5, KeyCode::Kp5), (KeyCode::Key6, KeyCode::Kp6),
                     (KeyCode::Key7, KeyCode::Kp7), (KeyCode::Key8, KeyCode::Kp8), (KeyCode::Key9, KeyCode::Kp9),
+                    (KeyCode::Key0, KeyCode::Kp0), // 0 = section 10
                 ];
                 for (i, &(a, b)) in digits.iter().enumerate() {
                     if is_key_pressed(a) || is_key_pressed(b) {
-                        game.jump_to_section(i + 1, &level);
+                        game.jump_to_section(i + 1, level);
                     }
                 }
                 if !*paused {
                     let mut inputs = read_inputs(game.players[1].joined, mouse_mode, mouse_art);
                     if autopilot_on {
-                        inputs[0] = autopilot(game, &level);
+                        inputs[0] = autopilot(game, level);
                     }
-                    // P2 drops in by pressing their fire key
+                    // P2 drops in by pressing their fire key, only mid-level: on the
+                    // level-complete screen Enter means "go on", not "player 2 joins"
                     if !game.players[1].joined
+                        && matches!(game.phase, Phase::Playing)
                         && [KeyCode::RightControl, KeyCode::Enter, KeyCode::K, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k))
                     {
-                        game.join_p2(&level);
+                        game.join_p2(level);
                     }
-                    game.update(&level, inputs, dt);
+                    let fire_now = [KeyCode::Space, KeyCode::Enter, KeyCode::RightControl, KeyCode::KpEnter, KeyCode::F, KeyCode::Z]
+                        .iter()
+                        .any(|&k| is_key_pressed(k));
+                    game.update(level, inputs, dt);
                     game.play_sounds(&mut sfx);
                     hiscore = hiscore.max(game.hiscore);
                     match game.phase {
-                        Phase::Clear(t) if t > 9.0 => next = Some(Screen::Title { sel: 0, t: 0.0 }),
-                        Phase::Over(t) if t > 4.0 => next = Some(Screen::Title { sel: 0, t: 0.0 }),
+                        Phase::Clear(t) if t > 8.0 => next = Some(after_game(game, &table)),
+                        Phase::Over(t) if t > 4.0 => next = Some(after_game(game, &table)),
+                        // level 1 done: the code is showing; fire (or a few seconds) goes on to level 2
+                        Phase::Landing(_) if game.code_t > 8.0 || (game.code_t > 1.8 && fire_now) => {
+                            if *lvl + 1 < levels.len() {
+                                let carry = [game.players[0].score, game.players[1].score];
+                                music.level = *lvl + 2;
+                                next = Some(start_game(&cfg, &levels, *lvl + 1, game.players[1].joined, hiscore, Some(carry)));
+                            } else {
+                                // the last level so far: on to the high scores
+                                next = Some(after_game(game, &table));
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -384,13 +523,22 @@ async fn main() {
         }
         if let Some(n) = next {
             if matches!(n, Screen::Title { .. }) {
-                let _ = std::fs::write(hiscore_path(), hiscore.to_string());
                 music.title(&sfx.audio);
+                music.level = 1;
             }
             screen = n;
         }
-        if let Screen::Play { game, paused } = &screen {
-            music.update(&sfx.audio, game, &level, *paused);
+        let lvl = match &screen {
+            Screen::Play { lvl, .. } => *lvl,
+            _ => 0,
+        };
+        let level = &levels[lvl];
+        if lvl != last_lvl {
+            terrain.clear();
+            last_lvl = lvl;
+        }
+        if let Screen::Play { game, paused, .. } = &screen {
+            music.update(&sfx.audio, game, level, *paused);
         }
         // rotor hum while flying
         let flying = matches!(&screen, Screen::Play { paused: false, .. });
@@ -406,7 +554,7 @@ async fn main() {
         // ---------- draw into the 1920x1080 target, in art px ----------
         let cam_x = match &screen {
             Screen::Play { game, .. } => game.cam_x,
-            Screen::Title { .. } => title_cam % (level.width - SCREEN_W * 2.0),
+            _ => title_cam % (level.width - SCREEN_W * 2.0),
         };
         let shake = match &screen {
             Screen::Play { game, .. } => game.fx.shake,
@@ -415,23 +563,29 @@ async fn main() {
         let (sx, sy) = if shake > 0.0 { (rand::gen_range(-shake, shake) * 0.5, rand::gen_range(-shake, shake) * 0.5) } else { (0.0, 0.0) };
         // snap the camera to half art pixels (= whole screen pixels at 1080p)
         let cam_snap = (cam_x * 2.0).round() / 2.0;
-        terrain.prepare(&level, cam_snap - 64.0, cam_snap + SCREEN_W + 64.0);
-        let mut world_cam = Camera2D::from_display_rect(Rect::new(cam_snap + sx, sy, SCREEN_W, SCREEN_H));
+        terrain.prepare(level, cam_snap - 64.0, cam_snap + SCREEN_W + 64.0);
+        // the title lifts the land so it sits above the key boxes
+        let lift = if matches!(&screen, Screen::Title { .. }) { title::LIFT } else { 0.0 };
+        let mut world_cam = Camera2D::from_display_rect(Rect::new(cam_snap + sx, sy + lift, SCREEN_W, SCREEN_H));
         world_cam.render_target = Some(rt.clone());
         world_cam.zoom.y = -world_cam.zoom.y; // render targets are stored bottom-up
         set_camera(&world_cam);
         clear_background(BLACK);
-        terrain.draw_sky(&level, cam_snap);
+        terrain.draw_sky(level, cam_snap);
         terrain.draw_land(cam_snap);
         match &screen {
-            Screen::Play { game, .. } => game.draw_world(&level, &sprites, &ph, &glow, &add),
+            Screen::Play { game, .. } => game.draw_world(level, &sprites, &ph, &glow, &add),
+            Screen::Name { .. } | Screen::Board { .. } => {}
             Screen::Title { t, .. } => {
-                // two KX-2s hovering over the scrolling land
-                for i in 0..2 {
-                    let x = cam_snap + 200.0 + i as f32 * 90.0 + (t * 0.7 + i as f32).sin() * 20.0;
-                    let y = 330.0 + i as f32 * 60.0 + (t * 1.3 + i as f32 * 2.0).sin() * 8.0;
-                    sprites.kx2[i].draw(0, ((t * 24.0) as usize) % 8, x, y, 0.8, 0.03 * (t + i as f32).sin(), false, WHITE);
+                // fill under the lifted land, then the two KX-2s at work
+                // deep ground under the lifted land, darkening downwards
+                for k in 0..6 {
+                    let a = 0.55 + k as f32 * 0.09;
+                    let y = SCREEN_H - 14.0 + k as f32 * 4.0;
+                    draw_rectangle(cam_snap - 8.0, y, SCREEN_W + 16.0, 4.0, Color::new(0.07, 0.08, 0.04, a));
                 }
+                draw_rectangle(cam_snap - 8.0, SCREEN_H + 10.0, SCREEN_W + 16.0, lift, Color::new(0.07, 0.08, 0.04, 1.0));
+                show.draw(&sprites, level, cam_snap, *t);
             }
         }
 
@@ -441,7 +595,7 @@ async fn main() {
         ui_cam.zoom.y = -ui_cam.zoom.y;
         set_camera(&ui_cam);
         match &screen {
-            Screen::Play { game, paused } => {
+            Screen::Play { game, paused, .. } => {
                 hud::draw(game, &sprites, clock);
                 game.draw_message();
                 if *paused {
@@ -450,7 +604,9 @@ async fn main() {
                     draw_text_px_centered("P RESUME   ESC TITLE   V CRT   M MOUSE   N SOUND", SCREEN_W / 2.0, 290.0, 2.0, WHITE, None);
                 }
             }
-            Screen::Title { sel, t } => draw_title(*sel, *t, hiscore, &sprites, &logo, mouse_mode, crt_on),
+            Screen::Title { sel, t, code, bad, start_level } => draw_title(*sel, *t, hiscore, &sprites, &logo, mouse_mode, crt_on, code, *bad, *start_level),
+            Screen::Name { queue, name, t, .. } => draw_name_entry(queue[0], name, *t, clock),
+            Screen::Board { t, marks } => draw_board(&table, marks, *t),
         }
 
         // ---------- present ----------
@@ -483,7 +639,7 @@ async fn main() {
         }
         next_frame().await;
     }
-    let _ = std::fs::write(hiscore_path(), hiscore.to_string());
+    table.save(&save_path("hiscores.txt"));
 }
 
 /// The title logo picture plus a white copy for the light sweep.
@@ -492,8 +648,10 @@ struct Logo {
     flash: Texture2D,
 }
 
-fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse_mode: bool, crt_on: bool) {
+#[allow(clippy::too_many_arguments)]
+fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse_mode: bool, crt_on: bool, code: &str, bad: f32, start_level: usize) {
     let cx = SCREEN_W / 2.0;
+    let shadow = Some(Color::new(0.05, 0.03, 0.12, 1.0));
     draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.02, 0.01, 0.06, 0.35));
     draw_text_px_centered(&format!("HI {:07}", hiscore), cx, 30.0, 2.0, Color::new(1.0, 0.9, 0.6, 1.0), None);
     // logo picture (title.logo in tuning.json: chrome or sunset) with a light sweep
@@ -512,23 +670,108 @@ fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse
     }
     draw_text_px_centered("TANDEM ROTOR ASSAULT", cx, 135.0, 2.0, Color::new(1.0, 0.82, 0.3, 1.0), Some(Color::new(0.1, 0.03, 0.1, 1.0)));
     // menu with a torpedo cursor
-    for (i, item) in ["1 PLAYER", "2 PLAYERS"].iter().enumerate() {
-        let y = 190.0 + i as f32 * 30.0;
+    let rows_y = [172.0, 198.0, 224.0];
+    for (i, item) in ["1 PLAYER", "2 PLAYERS", "LEVEL CODE"].iter().enumerate() {
+        let y = rows_y[i];
         let c = if i == sel { WHITE } else { Color::new(0.6, 0.6, 0.75, 1.0) };
-        draw_text_px(item, cx - 50.0, y, 3.0, c, Some(Color::new(0.05, 0.03, 0.12, 1.0)));
+        draw_text_px(item, cx - 90.0, y, 3.0, c, shadow);
         if i == sel {
-            sp.torpedo[0].draw(0, 0, cx - 80.0 + (t * 6.0).sin() * 3.0, y + 7.0, 0.8, 0.0, false, WHITE);
+            sp.torpedo[0].draw(0, 0, cx - 120.0 + (t * 6.0).sin() * 3.0, y + 7.0, 0.8, 0.0, false, WHITE);
         }
     }
-    if ((t * 2.0) as i32) % 2 == 0 {
-        draw_text_px_centered("PRESS FIRE", cx, 266.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
+    // the code box: four digit cells
+    for k in 0..4 {
+        let x = cx + 46.0 + k as f32 * 20.0;
+        let y = rows_y[2] - 2.0;
+        let edge = if sel == 2 { Color::new(1.0, 0.9, 0.5, 1.0) } else { Color::new(0.45, 0.45, 0.6, 1.0) };
+        draw_rectangle(x, y, 16.0, 19.0, Color::new(0.06, 0.05, 0.14, 0.95));
+        draw_rectangle_lines(x, y, 16.0, 19.0, 1.0, edge);
+        if let Some(ch) = code.chars().nth(k) {
+            draw_text_px_centered(&ch.to_string(), x + 8.5, y + 3.0, 3.0, WHITE, None);
+        } else if sel == 2 && k == code.len() && ((t * 3.0) as i32) % 2 == 0 {
+            draw_rectangle(x + 4.0, y + 15.0, 8.0, 2.0, WHITE);
+        }
     }
-    let hint = [
-        "1P  ARROWS OR WASD  FIRE Z SPACE  BOMB X SHIFT  (HOLD BOTH)",
-        "2P  P1 WASD SPACE LSHIFT   P2 ARROWS RCTRL RSHIFT   P2 CAN JOIN ANY TIME",
-        &format!("M MOUSE {}   V CRT {}   N SOUND   P PAUSE   F11 FULL SCREEN   ESC QUIT", if mouse_mode { "ON" } else { "OFF" }, if crt_on { "ON" } else { "OFF" }),
-    ];
-    for (i, h) in hint.iter().enumerate() {
-        draw_text_px_centered(h, cx, 486.0 + i as f32 * 12.0, 1.0, Color::new(0.8, 0.85, 1.0, 1.0), Some(Color::new(0.02, 0.02, 0.06, 1.0)));
+    let msg_y = 250.0;
+    if bad > 0.0 {
+        draw_text_px_centered("WRONG CODE", cx, msg_y, 2.0, Color::new(1.0, 0.35, 0.4, 1.0), shadow);
+    } else if start_level > 1 {
+        draw_text_px_centered(&format!("CODE OK  STARTS AT LEVEL {start_level}"), cx, msg_y, 2.0, Color::new(0.4, 1.0, 0.5, 1.0), shadow);
+    } else if sel == 2 {
+        draw_text_px_centered("TYPE THE 4 DIGIT CODE", cx, msg_y, 2.0, Color::new(0.8, 0.85, 1.0, 1.0), shadow);
+    }
+    if ((t * 2.0) as i32) % 2 == 0 && sel != 2 {
+        draw_text_px_centered("PRESS FIRE", cx, 272.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
+    }
+    // key boxes: P1 cyan on the left, P2 pink on the right
+    let p1 = [("MOVE", "W A S D"), ("FIRE", "SPACE / F"), ("BOMB", "L-SHIFT / G"), ("CRANE", "E")];
+    let p2 = [("MOVE", "ARROW KEYS"), ("FIRE", "R-CTRL / ENTER"), ("BOMB", "R-SHIFT / L"), ("CRANE", "/  OR  R-ALT")];
+    // at the bottom corners, leaving the middle for the two helis
+    key_box(24.0, SCREEN_H - 132.0, "PLAYER 1", &p1, hud::player_color(0), t);
+    key_box(SCREEN_W - 24.0 - 300.0, SCREEN_H - 132.0, "PLAYER 2", &p2, hud::player_color(1), t);
+    let note = Color::new(0.8, 0.85, 1.0, 1.0);
+    // a soft dark band so the help lines read over the hills
+    draw_rectangle(cx - 148.0, 287.0, 296.0, 52.0, Color::new(0.02, 0.02, 0.08, 0.5));
+    draw_rectangle(cx - 150.0, 289.0, 300.0, 48.0, Color::new(0.02, 0.02, 0.08, 0.5));
+    draw_text_px_centered("CRANE = WINCH UP PILOTS, CRATES AND FUEL. HOVER LOW OVER THEM", cx, 292.0, 1.0, Color::new(1.0, 0.9, 0.5, 1.0), shadow);
+    draw_text_px_centered("PLAYING ALONE: EITHER SET OF KEYS WORKS (ALSO Z FIRE, X BOMB, H CRANE)", cx, 304.0, 1.0, note, shadow);
+    draw_text_px_centered("PLAYER 2 CAN JOIN ANY TIME WITH THEIR FIRE KEY", cx, 316.0, 1.0, note, shadow);
+    let hint = format!("M MOUSE {}   V CRT {}   N SOUND   P PAUSE   F11 FULL SCREEN   ESC QUIT", if mouse_mode { "ON" } else { "OFF" }, if crt_on { "ON" } else { "OFF" });
+    draw_text_px_centered(&hint, cx, 328.0, 1.0, note, shadow);
+}
+
+/// A box listing one player's keys, keys drawn as dark key caps.
+fn key_box(x: f32, y: f32, title: &str, rows: &[(&str, &str)], col: Color, t: f32) {
+    let (w, h) = (300.0, 124.0);
+    draw_rectangle(x, y, w, h, Color::new(col.r * 0.16, col.g * 0.16, col.b * 0.2 + 0.04, 0.92));
+    draw_rectangle_lines(x, y, w, h, 2.0, col);
+    draw_text_px(title, x + 10.0, y + 9.0, 2.0, col, Some(Color::new(0.02, 0.02, 0.06, 1.0)));
+    for (i, (label, keys)) in rows.iter().enumerate() {
+        let ry = y + 34.0 + i as f32 * 22.0;
+        draw_text_px(label, x + 12.0, ry + 3.0, 2.0, col, None);
+        let kw = pixel::text_width(keys, 2.0) + 10.0;
+        let kx = x + 96.0;
+        let crane = *label == "CRANE";
+        // the crane key gets a pulsing gold edge so it's easy to spot
+        let edge = if crane { Color::new(1.0, 0.85, 0.3, 0.6 + 0.4 * (t * 4.0).sin().abs()) } else { Color::new(0.5, 0.5, 0.65, 1.0) };
+        draw_rectangle(kx, ry, kw, 17.0, Color::new(0.15, 0.15, 0.24, 1.0));
+        draw_rectangle(kx, ry + 15.0, kw, 2.0, Color::new(0.07, 0.07, 0.12, 1.0));
+        draw_rectangle_lines(kx, ry, kw, 17.0, 1.0, edge);
+        draw_text_px(keys, kx + 5.0, ry + 3.0, 2.0, WHITE, None);
+    }
+}
+
+fn draw_name_entry(who: (usize, i32), name: &str, t: f32, clock: f32) {
+    let cx = SCREEN_W / 2.0;
+    let col = hud::player_color(who.0);
+    let sh = Some(Color::new(0.05, 0.03, 0.12, 1.0));
+    draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.02, 0.01, 0.06, 0.6));
+    draw_text_px_centered("NEW HIGH SCORE", cx, 110.0, 5.0, Color::new(1.0, 0.85, 0.3, 1.0), sh);
+    draw_text_px_centered(&format!("PLAYER {}   {:07}", who.0 + 1, who.1), cx, 170.0, 3.0, col, sh);
+    draw_text_px_centered("TYPE YOUR NAME AND PRESS ENTER", cx, 220.0, 2.0, WHITE, sh);
+    let (bw, bh) = (360.0, 44.0);
+    draw_rectangle(cx - bw / 2.0, 250.0, bw, bh, Color::new(0.06, 0.05, 0.14, 0.95));
+    draw_rectangle_lines(cx - bw / 2.0, 250.0, bw, bh, 2.0, col);
+    let shown = if ((clock * 3.0) as i32) % 2 == 0 && name.chars().count() < scores::MAX_NAME { format!("{name}_") } else { name.to_string() };
+    draw_text_px_centered(&shown, cx, 258.0, 5.0, WHITE, None);
+    let _ = t;
+}
+
+fn draw_board(table: &scores::Table, marks: &[usize], t: f32) {
+    let cx = SCREEN_W / 2.0;
+    let sh = Some(Color::new(0.05, 0.03, 0.12, 1.0));
+    draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.02, 0.01, 0.06, 0.55));
+    draw_text_px_centered("TOP 10 PILOTS", cx, 60.0, 5.0, Color::new(1.0, 0.85, 0.3, 1.0), sh);
+    for (i, (score, name)) in table.entries.iter().enumerate() {
+        let y = 130.0 + i as f32 * 32.0;
+        let lit = marks.contains(&i) && ((t * 4.0) as i32) % 2 == 0;
+        let c = if lit { Color::new(0.4, 1.0, 0.5, 1.0) } else if i == 0 { Color::new(1.0, 0.9, 0.6, 1.0) } else { WHITE };
+        draw_text_px(&format!("{:>2}", i + 1), cx - 230.0, y, 3.0, c, sh);
+        draw_text_px(name, cx - 170.0, y, 3.0, c, sh);
+        let sc = format!("{:07}", score);
+        draw_text_px(&sc, cx + 230.0 - pixel::text_width(&sc, 3.0), y, 3.0, c, sh);
+    }
+    if t > 1.0 && ((t * 2.0) as i32) % 2 == 0 {
+        draw_text_px_centered("PRESS FIRE", cx, 490.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
     }
 }

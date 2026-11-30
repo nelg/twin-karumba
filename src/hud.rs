@@ -69,7 +69,19 @@ pub fn draw(g: &Game, sp: &Sprites, t: f32) {
         let sc = Color::new(col.r * 0.8, col.g * 0.8, col.b * 0.8, 1.0);
         bar(gx + 22.0, 13.0, 80.0, 5.0, p.shield, [WHITE, sc, Color::new(col.r * 0.4, col.g * 0.4, col.b * 0.5, 1.0)]);
         if p.laser {
-            draw_text_px("LASER", gx + 108.0, 8.0, 1.0, col, None);
+            // laser: heat while firing; when overheated, HOT and the cool-down bar
+            let lc = if p.laser_green { Color::new(0.4, 1.0, 0.5, 1.0) } else { col };
+            if p.laser_hot > 0.0 {
+                let blink = ((t * 4.0) as i32) % 2 == 0;
+                draw_text_px("HOT", gx + 108.0, 4.0, 1.0, if blink { Color::new(1.0, 0.35, 0.3, 1.0) } else { Color::new(0.6, 0.2, 0.2, 1.0) }, None);
+                let k = 1.0 - p.laser_hot / g.cfg.laser_cool;
+                bar(gx + 108.0, 13.0, 30.0, 4.0, k, [WHITE, Color::new(0.6, 0.6, 0.7, 1.0), Color::new(0.3, 0.3, 0.4, 1.0)]);
+            } else {
+                draw_text_px("LASER", gx + 108.0, 4.0, 1.0, lc, None);
+                let heat = p.laser_hold / g.cfg.laser_overheat;
+                let hc = if heat > 0.8 { Color::new(1.0, 0.45, 0.2, 1.0) } else { Color::new(1.0, 0.8, 0.3, 1.0) };
+                bar(gx + 108.0, 13.0, 30.0, 4.0, heat, [WHITE, hc, Color::new(0.5, 0.2, 0.1, 1.0)]);
+            }
         }
     }
     // centre: high score and section lights

@@ -133,8 +133,36 @@ pub struct Sprites {
     pub drone: Sheet,
     pub pad: Sheet,
     pub fighter: Sheet,
+    /// level 2 fighter (1.3x, repainted)
+    pub fighter_l2: Sheet,
+    /// level 2: hot air balloons (4 designs = rows, 4 frames), Mars scenery
+    pub hot_air: Sheet,
+    pub dome: Sheet,
+    pub dish: Sheet,
+    pub gantry: Sheet,
+    /// clouds (art px sheets, drawn at scale 2): thunderclouds, lightning bolts, overcast
+    pub thunder: [Sheet; 2],
+    pub lightning: [Sheet; 4],
+    pub overcast: Sheet,
+    pub clouds: [Sheet; 5],
+    pub fighter_glow: Sheet, // 4 charge steps, drawn additively on the nose
     pub whirler: Sheet,
     pub balloon: Sheet,
+    /// new whirlers (2 colour rows x 8 frames): blades, cones, twin-panel fighters
+    pub blade: Sheet,
+    pub cone: Sheet,
+    pub panel: Sheet,
+    /// computer-controlled teammates: purple, green (same layout as kx2)
+    pub mates: [Sheet; 2],
+    pub gear: Sheet,
+    pub bank: Sheet,
+    pub bank_beam: Sheet,
+    pub pilot_walk: Sheet,
+    pub building: Sheet,
+    pub laser_green: Sheet,
+    pub laser_head_green: Sheet,
+    pub laser_hot: Sheet,
+    pub laser_head_hot: Sheet,
     pub ex: Extras,
 }
 
@@ -214,8 +242,35 @@ impl Sprites {
             drone: s("drone-sheet", 74.0, 54.0),
             pad: s("drone-pad-sheet", 100.0, 30.0),
             fighter: s("fighter-sheet", 110.0, 64.0),
+            fighter_l2: s("fighter-l2-sheet", 143.0, 83.0),
+            hot_air: s("hot-air-balloon-sheet", 80.0, 116.0),
+            dome: s("space-dome", 240.0, 136.0),
+            dish: s("space-dish-sheet", 80.0, 88.0),
+            gantry: s("space-rocket-gantry-sheet", 92.0, 240.0),
+            thunder: [s("clouds/thundercloud-0", 720.0, 330.0), s("clouds/thundercloud-1", 720.0, 330.0)],
+            lightning: [0, 1, 2, 3].map(|k| s(&format!("clouds/lightning-{k}"), 300.0, 400.0)),
+            overcast: s("clouds/overcast-1000", 1000.0, 175.0),
+            clouds: [0, 1, 2, 3, 4].map(|k| {
+                let t = texture(&format!("sprites/clouds/cloud-{k}.png"));
+                let (w, h) = (t.width(), t.height());
+                Sheet::from_tex(t, w, h)
+            }),
+            fighter_glow: s("fighter-l2-nose-glow", 64.0, 48.0),
             whirler: s("whirler-sheet", 64.0, 64.0),
             balloon: s("balloon-sheet", 80.0, 114.0),
+            blade: s("whirler-blade-sheet", 64.0, 64.0),
+            cone: s("whirler-cone-sheet", 64.0, 64.0),
+            panel: s("whirler-panel-sheet", 64.0, 64.0),
+            mates: [s("kx2-mate-purple-px-sheet", 400.0, 240.0), s("kx2-mate-green-px-sheet", 400.0, 240.0)],
+            gear: s("kx2-gear-sheet", 400.0, 240.0),
+            bank: s("laser-bank-sheet", 224.0, 176.0),
+            bank_beam: s("laser-bank-beam-sheet", 32.0, 20.0),
+            pilot_walk: s("pilot-walk-sheet", 30.0, 42.0),
+            building: s("base-ops-building-sheet", 152.0, 92.0),
+            laser_green: s("laser-green-sheet", 80.0, 20.0),
+            laser_head_green: s("laser-head-green-sheet", 30.0, 30.0),
+            laser_hot: s("laser-hot-sheet", 80.0, 20.0),
+            laser_head_hot: s("laser-head-hot-sheet", 30.0, 30.0),
             ex: Extras::load(),
         }
     }

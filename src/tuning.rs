@@ -162,8 +162,17 @@ pub struct Cfg {
     pub hoist_time: f32,
     pub hoist_height: f32,
     pub armour_hits: i32,
-    pub boss_core_hp: i32,
-    pub boss_pod_hp: i32,
+    pub bank_hp: i32,
+    pub bank_idle: f32,
+    pub bank_telegraph: f32,
+    pub bank_on: f32,
+    pub fuel_per_shot: f32,
+    pub l2_fighter_fire: (f32, f32),
+    pub l2_fighter_warn: f32,
+    pub l2_fighter_speed: f32,
+    pub laser_overheat: f32,
+    pub laser_cool: f32,
+    pub green_laser_factor: f32,
 }
 
 impl Cfg {
@@ -280,8 +289,17 @@ impl Cfg {
             hoist_time: t.f("level_flow.hoist_time_s", 1.6),
             hoist_height: t.f("level_flow.hoist_max_height", 152.0),
             armour_hits: t.f("level_flow.armour_bullet_hits", 2.0) as i32,
-            boss_core_hp: t.f("level_flow.boss_core_hp", 16.0) as i32,
-            boss_pod_hp: t.f("level_flow.boss_pod_hp", 6.0) as i32,
+            bank_hp: t.f("laser_bank.hits_to_kill", 40.0) as i32,
+            bank_idle: t.f("laser_bank.idle_s", 1.6),
+            bank_telegraph: t.f("laser_bank.telegraph_s", 0.6),
+            bank_on: t.f("laser_bank.beam_s", 1.4),
+            fuel_per_shot: t.f("player.fuel_per_shot", 0.002),
+            l2_fighter_fire: pair("fighter_l2.fire_every_s", 3.0, 8.0),
+            l2_fighter_warn: t.f("fighter_l2.warn_glow_s", 0.7),
+            l2_fighter_speed: t.f("fighter_l2.speed_factor", 0.8),
+            laser_overheat: t.f("player.laser.overheat_after_s", 3.0),
+            laser_cool: t.f("player.laser.cooldown_s", 10.0),
+            green_laser_factor: t.f("player.laser.green_kill_time_factor", 0.5),
         }
     }
 }

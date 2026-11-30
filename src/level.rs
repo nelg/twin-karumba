@@ -16,8 +16,15 @@ pub fn is_solid(c: char) -> bool {
     matches!(c, '#' | '=' | '~' | '▲' | '█')
 }
 
+/// Interior metal walls (not part of the ground or the roof): `%`. `&` is a gate,
+/// solid until the game opens it.
+pub fn is_block(c: char) -> bool {
+    c == '%' || c == '&'
+}
+
 /// Palette names, in the order of the marker letters a..f.
-pub const PALETTES: [&str; 6] = ["green", "pink", "blue", "orange", "purple", "teal"];
+/// Land palettes, picked by marker letters a..i (g ice, h mars, i city are level 2's).
+pub const PALETTES: [&str; 9] = ["green", "pink", "blue", "orange", "purple", "teal", "ice", "mars", "city"];
 
 #[derive(Clone, Debug)]
 pub struct Thing {
@@ -58,6 +65,19 @@ pub struct Level {
     pub ground_y: Vec<f32>,
     pub ceil_y: Vec<f32>,
     pub width: f32, // art px
+    /// interior wall tiles (`%` and `&`), row-major over the playfield rows
+    pub blocks: Vec<bool>,
+    pub gates: Vec<(usize, usize)>, // (col, row) of `&` tiles
+    pub gate_open: std::cell::Cell<bool>,
+    pub rows: usize, // playfield rows
+    pub cols_n: usize,
+    /// `|` in the marker lane: the camera stops there until the laser bank is destroyed
+    pub hold_col: Option<usize>,
+    /// radio messages: (marker column, [who, line 1, line 2]) for each `!` in the marker lane,
+    /// in order, from the header's radio_1, radio_2, ...
+    pub radios: Vec<(usize, [String; 3])>,
+    /// a radio message for when the escort leaves at the start (header radio_takeoff)
+    pub radio_takeoff: Option<[String; 3]>,
 }
 
 impl Level {
@@ -70,12 +90,19 @@ impl Level {
         let mut name = String::from("Level");
         let mut scroll = 3.0;
         let mut rows = 24;
+        let mut radio_text: Vec<(String, [String; 3])> = Vec::new();
         for line in head.lines() {
             if let Some((k, v)) = line.split_once(':') {
                 match k.trim() {
                     "name" => name = v.trim().to_string(),
                     "scroll" => scroll = v.trim().parse().unwrap_or(3.0),
                     "tile_rows" => rows = v.trim().parse().unwrap_or(24),
+                    k if k.starts_with("radio_") => {
+                        // who|line 1|line 2
+                        let mut parts = v.trim().splitn(3, '|').map(|x| x.trim().to_string());
+                        let msg = [parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default()];
+                        radio_text.push((k[6..].to_string(), msg));
+                    }
                     _ => {}
                 }
             }
@@ -111,7 +138,7 @@ impl Level {
         let mut things = Vec::new();
         for (y, row) in play.iter().enumerate() {
             for (x, &ch) in row.iter().enumerate() {
-                if !is_solid(ch) && ch != ' ' && ch != '.' {
+                if !is_solid(ch) && !is_block(ch) && ch != ' ' && ch != '.' {
                     things.push(Thing { col: x, row: y, ch });
                 }
             }
@@ -120,11 +147,33 @@ impl Level {
         let mut pal = Vec::with_capacity(width);
         let mut cur = 0;
         for &m in &marks {
-            if let Some(i) = "abcdef".find(m) {
+            if let Some(i) = "abcdefghi".find(m) {
                 cur = i;
             }
             pal.push(cur);
         }
+        let mut blocks = vec![false; pf * width];
+        let mut gates = Vec::new();
+        for (y, row) in play.iter().enumerate() {
+            for (x, &ch) in row.iter().enumerate() {
+                if is_block(ch) {
+                    blocks[y * width + x] = true;
+                    if ch == '&' {
+                        gates.push((x, y));
+                    }
+                }
+            }
+        }
+        let hold_col = marks.iter().position(|&c| c == '|');
+        let find = |k: &str| radio_text.iter().find(|r| r.0 == k).map(|r| r.1.clone());
+        let radios = marks
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c == '!')
+            .enumerate()
+            .filter_map(|(n, (col, _))| find(&(n + 1).to_string()).map(|m| (col, m)))
+            .collect();
+        let radio_takeoff = find("takeoff");
         let mut lvl = Level {
             name,
             scroll,
@@ -135,6 +184,14 @@ impl Level {
             ground_y: Vec::new(),
             ceil_y: Vec::new(),
             width: width as f32 * TILE,
+            blocks,
+            gates,
+            gate_open: std::cell::Cell::new(false),
+            rows: pf,
+            cols_n: width,
+            hold_col,
+            radios,
+            radio_takeoff,
         };
         lvl.build_surfaces(pf);
         lvl
@@ -204,7 +261,29 @@ impl Level {
 
     /// True if the point is inside solid land. The HUD lane (y < TILE) counts as open sky.
     pub fn solid(&self, x: f32, y: f32) -> bool {
-        y >= self.ground(x) || (y <= self.ceil(x) && self.ceil(x) > 0.0)
+        y >= self.ground(x) || (y <= self.ceil(x) && self.ceil(x) > 0.0) || self.block(x, y)
+    }
+
+    /// True inside an interior wall tile (or a closed gate).
+    pub fn block(&self, x: f32, y: f32) -> bool {
+        if x < 0.0 || y < TILE {
+            return false;
+        }
+        let (c, r) = ((x / TILE) as usize, (y / TILE) as usize - 1);
+        if c >= self.cols_n || r >= self.rows || !self.blocks[r * self.cols_n + c] {
+            return false;
+        }
+        !(self.gate_open.get() && self.gates.contains(&(c, r)))
+    }
+
+    /// True if the tile is a `%` wall (drawn baked into the land; gates are drawn by the game).
+    pub fn wall_tile(&self, c: usize, r: usize) -> bool {
+        c < self.cols_n && r < self.rows && self.blocks[r * self.cols_n + c] && !self.gates.contains(&(c, r))
+    }
+
+    /// Things with this letter, in column order.
+    pub fn things_of(&self, ch: char) -> impl Iterator<Item = &Thing> {
+        self.things.iter().filter(move |t| t.ch == ch)
     }
 
     /// Slope angle of the ground at x in degrees (0 = flat). Positive = rising to the right.
@@ -216,16 +295,19 @@ impl Level {
 
     /// Section start columns (digits in the marker lane) as (col, digit).
     pub fn sections(&self) -> Vec<(usize, u32)> {
-        self.marks.iter().enumerate().filter_map(|(i, c)| c.to_digit(10).map(|d| (i, d))).collect()
+        // any digit starts a section; they are numbered in order (so a level can have more than 9)
+        self.marks.iter().enumerate().filter(|(_, c)| c.is_ascii_digit()).enumerate().map(|(n, (i, _))| (i, n as u32 + 1)).collect()
     }
 
-    /// Scroll speed factor at world x: `<` slows (cave), `>` restores.
+    /// Scroll speed factor at world x: `<` slows (cave), `>` restores, `}` speeds up.
     pub fn scroll_factor(&self, x: f32, cave_factor: f32) -> f32 {
         let col = ((x / TILE) as usize).min(self.marks.len() - 1);
         for i in (0..=col).rev() {
             match self.marks[i] {
                 '<' => return cave_factor,
                 '>' => return 1.0,
+                '}' => return 1.8, // the flight home after the laser bank
+                ')' => return 1.3, // a little faster (level 2's Mars stage)
                 _ => {}
             }
         }

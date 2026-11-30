@@ -58,6 +58,8 @@ pub struct Site {
     pub done: bool,
     pub lift: f32, // 0..1 how far the pilot/crate has been lifted
     pub var: usize, // art variant (pilot A/B)
+    /// only there in a 2-player game (extra pilots and fuel for the second ship)
+    pub two_only: bool,
 }
 
 pub struct Player {
@@ -74,6 +76,15 @@ pub struct Player {
     pub shield: f32,
     pub shield_flash: f32,
     pub laser: bool,
+    /// level 2's green laser: kills in half the time
+    pub laser_green: bool,
+    /// seconds of continuous laser fire (resets when fire is let go)
+    pub laser_hold: f32,
+    /// > 0 while the laser is overheated: plain bullets until it cools down
+    pub laser_hot: f32,
+    /// landing gear out, 0..1 (landing at the airbase, takeoff in level 2)
+    pub gear: f32,
+    pub landed: bool,
     pub falling: bool,
     pub fall_vy: f32,
     pub dead_t: f32,
@@ -109,6 +120,11 @@ impl Player {
             shield: 0.0,
             shield_flash: 0.0,
             laser: false,
+            laser_green: false,
+            laser_hold: 0.0,
+            laser_hot: 0.0,
+            gear: 0.0,
+            landed: false,
             falling: false,
             fall_vy: 0.0,
             dead_t: 0.0,
@@ -228,6 +244,15 @@ pub enum Kind {
     Mine,
     Radar,
     Rock,
+    /// new whirler kinds: spinning blades (star burst), rotating cones (corkscrew snake),
+    /// twin-panel fighters (pair weave, near H2 balloons)
+    Blade,
+    Cone,
+    Panel,
+    /// the laser bank at the end of level 1: only its back (core) can be hurt
+    Bank,
+    /// level 2 hot air balloon: drifts, doesn't shoot; shot down it falls and crushes what's below
+    HotAir,
 }
 
 impl Kind {
@@ -247,9 +272,14 @@ impl Kind {
             Kind::Drone => (14.0, 9.0),
             Kind::Fighter => (21.0, 9.0),
             Kind::Balloon => (15.0, 22.0),
+            Kind::HotAir => (17.0, 27.0),
             Kind::Mine => (9.0, 9.0),
             Kind::Radar => (14.0, 18.0),
             Kind::Rock => (9.0, 11.0),
+            Kind::Blade => (11.0, 11.0),
+            Kind::Cone => (11.0, 9.0),
+            Kind::Panel => (12.0, 11.0),
+            Kind::Bank => (16.0, 24.0),
         }
     }
     fn score(self) -> i32 {
@@ -267,9 +297,14 @@ impl Kind {
             Kind::Drone => 150,
             Kind::Fighter => 500,
             Kind::Balloon => 200,
+            Kind::HotAir => 300,
             Kind::Mine => 100,
             Kind::Radar => 1000,
             Kind::Rock => 0,
+            Kind::Blade => 150,
+            Kind::Cone => 150,
+            Kind::Panel => 200,
+            Kind::Bank => 0, // 10000 on its own when it blows
         }
     }
     fn ground(self) -> bool {
@@ -279,9 +314,10 @@ impl Kind {
     fn ram_cost(self, cfg: &Cfg) -> f32 {
         match self {
             Kind::Balloon => cfg.ram_balloon,
+            Kind::HotAir => 0.25,
             Kind::Drone => cfg.ram_drone,
             Kind::Fighter => cfg.ram_fighter,
-            Kind::Whirler => cfg.ram_whirler,
+            Kind::Whirler | Kind::Blade | Kind::Cone | Kind::Panel => cfg.ram_whirler,
             _ => cfg.shield_shot,
         }
     }
@@ -299,6 +335,8 @@ pub struct Enemy {
     pub t: f32,
     pub cd: f32,
     pub cd2: f32,
+    /// which level thing it came from (usize::MAX for twins and drops)
+    pub src: usize,
     pub state: u8,
     pub n: i32,
     pub ang: f32,
@@ -331,6 +369,7 @@ impl Enemy {
             t: 0.0,
             cd: gen_range(0.3, 1.2),
             cd2: 0.0,
+            src: usize::MAX,
             state: 0,
             n: 0,
             ang: 0.0,
@@ -353,57 +392,84 @@ impl Enemy {
     /// (Bombs still kill anything in one go.)
     fn armoured(&self) -> bool {
         match self.kind {
-            Kind::Tank | Kind::Truck | Kind::Turret | Kind::Tower | Kind::Flak | Kind::Radar | Kind::Pad | Kind::Rock => true,
+            Kind::Tank | Kind::Truck | Kind::Turret | Kind::Tower | Kind::Flak | Kind::Radar | Kind::Pad | Kind::Rock | Kind::Bank => true,
             Kind::Rocket => self.state == 0, // still sitting on its pad
             _ => false,
         }
     }
     fn contains(&self, p: Vec2, pad: f32) -> bool {
-        let (hw, hh) = self.kind.half();
+        let (mut hw, mut hh) = self.kind.half();
+        if self.kind == Kind::Fighter && self.var == 2 {
+            (hw, hh) = (hw * 1.3, hh * 1.3); // level 2's bigger fighter
+        }
         (p.x - self.x).abs() <= hw + pad && (p.y - self.y).abs() <= hh + pad
     }
 }
 
 pub struct Swarm {
+    pub kind: Kind,
     pub cx: f32,
     pub cy: f32,
-    pub ut: f32,
+    pub ut: f32, // Whirler: time since unfurling. New kinds: pattern time (< 0 = still waiting)
     pub unfurled: bool,
     pub target: usize,
+    pub n: usize,   // members
+    pub amp: f32,   // cones: how far the snake dives (towards the player's height)
 }
 
-// ------------------------------------------------------------------ boss
+// ------------------------------------------------------------------ ending
 
-pub struct Boss {
-    pub x: f32,  // left edge of the fortress
-    pub cy: f32, // vertical centre
-    pub pods: [i32; 2],
-    pub pod_fire: [f32; 2],
-    pub core: i32,
+/// A computer-controlled teammate (0 purple, 1 green) at the end of level 1 and the
+/// start of level 2.
+pub struct Mate {
+    pub id: usize,
+    pub x: f32,
+    pub y: f32,
+    /// 0 fly in facing left, 1 turn round, 2 formation, 3 landing, 4 landed, 5 leaving
+    pub state: u8,
     pub t: f32,
-    pub active: bool,
-    pub dying: f32, // > 0 while the chain of explosions runs
-    pub dead: bool,
-    pub hit_flash: f32,
+    pub face_left: bool,
+    pub gear: f32,
+    pub anim: f32,
+    pub cd: f32, // time to the next shot
 }
 
-impl Boss {
-    fn pod_pos(&self, i: usize) -> Vec2 {
-        vec2(self.x - 14.0, self.cy + if i == 0 { -104.0 } else { 104.0 })
-    }
-    fn core_pos(&self) -> Vec2 {
-        vec2(self.x + 19.0, self.cy)
-    }
-    fn core_open(&self) -> bool {
-        self.t % 5.0 > 3.0
-    }
+/// A thundercloud: sucks ships up from below and throws lightning.
+pub struct Storm {
+    pub x: f32,
+    pub y: f32, // centre of the cloud body
+    pub cd: f32,
+    pub strike_t: f32,
+    pub strike_x: f32,
+    pub bolt: usize,
+    pub hit: bool,
 }
+
+/// A pilot walking from a landed ship into the base building.
+pub struct Walker {
+    pub who: usize, // sheet row: 0 P1, 1 P2, 2 purple, 3 green
+    pub x: f32,
+    pub y: f32,
+    pub delay: f32,
+    pub t: f32,
+    pub inside: bool,
+}
+
+/// Codes typed on the start screen: (level, code).
+pub const LEVEL_CODES: [(usize, &str); 1] = [(2, "4721")];
+
+const TAKEOFF_S: f32 = 3.0;
+const LAND_Y: f32 = 30.0; // heli centre above the ground when sitting on its wheels
 
 // ------------------------------------------------------------------ game
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Phase {
     Playing,
+    /// level 2 start: lift off from the airbase pads
+    Takeoff(f32),
+    /// level 1 end: land at the airbase, pilots walk in, level code shown
+    Landing(f32),
     Clear(f32),
     Over(f32),
 }
@@ -418,11 +484,35 @@ pub struct Game {
     pub swarms: Vec<Swarm>,
     pub pickups: Vec<Pickup>,
     pub sites: Vec<Site>,
-    pub boss: Option<Boss>,
     pub fx: Fx,
+    pub level_no: usize,
+    pub bank_dead: bool,
+    pub bank_boom: f32, // > 0 while the laser bank's chain of explosions runs
+    pub bank_wreck: Option<Vec2>,
+    pub bank_flash: f32,
+    pub bank_lasers: Vec<(Vec2, Vec2)>,
+    pub gate_t: f32, // 0 shut .. 1 open
+    pub held: bool,  // the camera is stopped at the laser bank
+    pub mates: Vec<Mate>,
+    /// teammates' shots: position, velocity, which mate
+    pub mate_shots: Vec<(Vec2, Vec2, usize)>,
+    pub walkers: Vec<Walker>,
+    pub pads: Vec<Vec2>, // landing pads (x, ground y), left to right
+    /// base buildings; the last one is where the pilots walk in at the end
+    pub buildings: Vec<Vec2>,
+    /// level 2 weather: thunderclouds, and overcast runs (x0, x1, underside y)
+    pub storms: Vec<Storm>,
+    pub overcast: Vec<(f32, f32, f32)>,
+    /// radio message on screen: [who, line 1, line 2] and time shown; next `!` to play
+    pub radio: Option<([String; 3], f32)>,
+    pub radio_next: usize,
+    pub code_t: f32, // > 0 while the level 2 code is on show
+    pub debug_bank: bool, // F4: blow up the laser bank (testing)
     pub cam_x: f32,
     pub scroll_mul: f32,
     pub spawned: Vec<bool>,
+    /// things in the base (section 6 on) that were destroyed: they stay gone after a restart
+    pub gone: Vec<bool>,
     pub swarm_of: Vec<Option<usize>>, // thing index -> whirler group number
     pub checkpoint: usize,             // section index
     pub sections: Vec<(usize, u32)>,
@@ -439,19 +529,22 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(cfg: Cfg, level: &Level, two_players: bool, hiscore: i32) -> Game {
+    /// `level_no` 1 or 2. `carry`: scores brought over from the level before.
+    pub fn new(cfg: Cfg, level: &Level, two_players: bool, hiscore: i32, level_no: usize, carry: Option<[i32; 2]>) -> Game {
         let sections = level.sections();
-        // Group whirler letters that sit close together into swarms.
+        level.gate_open.set(false);
+        // Group swarm letters (S whirlers, Q blades, Y cones, X panel fighters) that sit
+        // close together into swarms.
         let mut swarm_of = vec![None; level.things.len()];
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for (i, t) in level.things.iter().enumerate() {
-            if t.ch != 'S' {
+            if !"SQYX".contains(t.ch) {
                 continue;
             }
             let found = groups.iter().position(|g| {
                 g.iter().any(|&j| {
                     let o = &level.things[j];
-                    (o.col as i32 - t.col as i32).abs() <= 4 && (o.row as i32 - t.row as i32).abs() <= 3
+                    o.ch == t.ch && (o.col as i32 - t.col as i32).abs() <= 4 && (o.row as i32 - t.row as i32).abs() <= 3
                 })
             });
             match found {
@@ -464,17 +557,24 @@ impl Game {
                 swarm_of[i] = Some(g);
             }
         }
+        // @ pilot, + supply cache, U crane fuel stack; p and f are the extra pilots and
+        // fuel stacks that are only there in a 2-player game
         let mut sites: Vec<Site> = level
             .things
             .iter()
-            .filter(|t| t.ch == '@' || t.ch == '+')
+            .filter(|t| "@+pfU".contains(t.ch))
             .map(|t| Site {
-                kind: if t.ch == '@' { HoistKind::Pilot } else { HoistKind::Cache },
+                kind: match t.ch {
+                    '@' | 'p' => HoistKind::Pilot,
+                    '+' => HoistKind::Cache,
+                    _ => HoistKind::Fuel,
+                },
                 x: t.x(),
                 y: level.ground(t.x()),
                 done: false,
                 lift: 0.0,
                 var: t.col % 2,
+                two_only: t.ch == 'p' || t.ch == 'f',
             })
             .collect();
         // Fuel depots: B (gas globe) on airstrip metal, otherwise A (shoot it); every third
@@ -482,7 +582,7 @@ impl Game {
         let fuel_kinds = fuel_variants(level);
         for (i, t) in level.things.iter().enumerate() {
             if fuel_kinds[i] == Some(2) {
-                sites.push(Site { kind: HoistKind::Fuel, x: t.x(), y: level.ground(t.x()), done: false, lift: 0.0, var: 0 });
+                sites.push(Site { kind: HoistKind::Fuel, x: t.x(), y: level.ground(t.x()), done: false, lift: 0.0, var: 0, two_only: false });
             }
         }
         sites.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -496,11 +596,34 @@ impl Game {
             swarms: Vec::new(),
             pickups: Vec::new(),
             sites,
-            boss: None,
             fx: Fx::default(),
+            level_no,
+            bank_dead: false,
+            bank_boom: 0.0,
+            bank_wreck: None,
+            bank_flash: 0.0,
+            bank_lasers: Vec::new(),
+            gate_t: 0.0,
+            held: false,
+            mates: Vec::new(),
+            mate_shots: Vec::new(),
+            walkers: Vec::new(),
+            pads: level.things_of('_').map(|t| vec2(t.x(), level.ground(t.x()))).collect(),
+            buildings: level.things_of('B').map(|t| vec2(t.x(), level.ground(t.x()))).collect(),
+            storms: level
+                .things_of('≡')
+                .enumerate()
+                .map(|(k, t)| Storm { x: t.x(), y: t.y(), cd: 1.5 + k as f32, strike_t: 0.0, strike_x: t.x(), bolt: 0, hit: false })
+                .collect(),
+            overcast: overcast_runs(level),
+            radio: None,
+            radio_next: 0,
+            code_t: 0.0,
+            debug_bank: false,
             cam_x: 0.0,
             scroll_mul: 1.0,
             spawned: vec![false; level.things.len()],
+            gone: vec![false; level.things.len()],
             swarm_of,
             checkpoint: 0,
             sections,
@@ -526,7 +649,53 @@ impl Game {
         g.god = std::env::var("TK_GOD").is_ok();
         g.restart_at_checkpoint(level);
         g.players[0].laser = std::env::var("TK_LASER").is_ok(); // test: start with the laser
+        if let Some(sc) = carry {
+            for i in 0..2 {
+                g.players[i].score = sc[i];
+                while g.players[i].next_life <= sc[i] {
+                    g.players[i].next_life += g.cfg.life_every;
+                }
+            }
+        }
+        if level_no >= 2 && g.pads.len() >= 4 && g.checkpoint == 0 {
+            // level 2 starts on the airbase pads: full fuel, shield, 3 lives, green laser
+            g.phase = Phase::Takeoff(0.0);
+            // the escort's farewell on the radio as they peel off
+            g.radio = level.radio_takeoff.clone().map(|m| (m, -TAKEOFF_S));
+            g.message = None;
+            for i in 0..2 {
+                let pad = g.pads[2 + i];
+                let p = &mut g.players[i];
+                p.x = pad.x;
+                p.y = pad.y - LAND_Y;
+                p.gear = 1.0;
+                p.invuln = 0.0;
+            }
+            for id in 0..2 {
+                let pad = g.pads[id];
+                g.mates.push(Mate { id, x: pad.x, y: pad.y - LAND_Y, state: 4, t: 0.0, face_left: false, gear: 1.0, anim: id as f32, cd: 1.0 });
+            }
+        }
+        if level_no >= 2 {
+            for p in g.players.iter_mut() {
+                p.lives = g.cfg.lives;
+                p.fuel = 1.0;
+                p.shield = 1.0;
+                p.laser = true;
+                p.laser_green = true;
+            }
+        }
         g
+    }
+
+    /// True while the second player is in the game.
+    fn two_active(&self) -> bool {
+        self.players[1].joined && !self.players[1].out
+    }
+
+    /// Extra pilots/fuel (p, f) only count in a 2-player game.
+    pub fn site_active(&self, s: &Site) -> bool {
+        !s.done && (!s.two_only || self.two_active())
     }
 
     fn sfx(&mut self, name: &'static str, vol: f32) {
@@ -553,10 +722,20 @@ impl Game {
         self.bullets.clear();
         self.bombs.clear();
         self.pickups.clear();
-        self.boss = None;
-        for (i, t) in level.things.iter().enumerate() {
-            self.spawned[i] = t.x() < self.cam_x + 8.0;
+        self.bank_lasers.clear();
+        self.mate_shots.clear();
+        // restarting past the laser bank: it stays blown up and the gate stays open
+        if let Some(h) = level.hold_col {
+            if self.cam_x > h as f32 * TILE + 1.0 {
+                self.bank_dead = true;
+                self.gate_t = 1.0;
+                level.gate_open.set(true);
+            }
         }
+        for (i, t) in level.things.iter().enumerate() {
+            self.spawned[i] = t.x() < self.cam_x + 8.0 || self.gone[i];
+        }
+        self.radio_next = level.radios.iter().filter(|r| (r.0 as f32) * TILE < self.cam_x + SCREEN_W * 0.5).count();
         for i in 0..2 {
             if self.players[i].joined && !self.players[i].out {
                 self.respawn(i, level, 130.0 + 40.0 * i as f32);
@@ -573,6 +752,17 @@ impl Game {
         // in open country fly a bit above the middle
         if level.ceil(x) <= 0.0 {
             y = y.min(bot - 120.0).max(top + 60.0);
+        }
+        // inside the base maze: find the nearest open gap at least 60 px tall
+        let clear = |y: f32| (-30..=30).step_by(6).all(|d| (-50..=50).step_by(25).all(|dx| !level.solid(x + dx as f32, y + d as f32)));
+        if !clear(y) {
+            for k in 1..60 {
+                for cand in [y - k as f32 * 6.0, y + k as f32 * 6.0] {
+                    if cand > top + 20.0 && cand < bot - 20.0 && clear(cand) {
+                        return cand;
+                    }
+                }
+            }
         }
         y
     }
@@ -679,6 +869,22 @@ impl Game {
                 self.fx.update(dt);
                 return;
             }
+            Phase::Landing(t) => {
+                self.phase = Phase::Landing(t + dt);
+                self.update_landing(t + dt, dt);
+                self.fx.update(dt);
+                return;
+            }
+            Phase::Takeoff(t) => {
+                let t = t + dt;
+                self.phase = if t >= TAKEOFF_S { Phase::Playing } else { Phase::Takeoff(t) };
+                self.update_takeoff(t, dt);
+                self.fx.update(dt);
+                if t >= TAKEOFF_S {
+                    self.message = Some((format!("LEVEL {}", self.level_no), 2.0));
+                }
+                return;
+            }
             Phase::Playing => {}
         }
 
@@ -693,9 +899,33 @@ impl Game {
             speed = 0.0;
         }
         let max_cam = level.width - SCREEN_W;
+        // the camera stops at the laser bank until its gate is open
+        let limit = match level.hold_col {
+            Some(c) if self.gate_t < 1.0 => (c as f32 * TILE).min(max_cam),
+            _ => max_cam,
+        };
         let old = self.cam_x;
-        self.cam_x = (self.cam_x + speed * dt).min(max_cam);
+        self.cam_x = (self.cam_x + speed * dt).min(limit).max(old);
+        self.held = self.gate_t < 1.0 && limit < max_cam && self.cam_x >= limit - 0.5;
         let scroll_dx = self.cam_x - old;
+        // level 1 ends at the airbase: land on the pads
+        // level 2 ends at a friendly base too (its last two pads are past the start four)
+        let landing = if self.level_no == 1 { self.bank_dead && self.pads.len() >= 4 } else { self.pads.len() >= 6 };
+        if landing && self.cam_x >= max_cam - 0.5 {
+            self.start_landing();
+            return;
+        }
+        // level 2 (preview) ends at the end of its map
+        if self.level_no >= 2 && self.cam_x >= max_cam - 0.5 {
+            self.phase = Phase::Clear(0.0);
+            for p in self.players.iter_mut() {
+                if p.joined && p.alive {
+                    p.score += (p.fuel * 100.0).round() as i32 * 50;
+                }
+            }
+            self.sfx_queue.push(("extra-life", 0.8));
+            return;
+        }
 
         // ---- checkpoints ----
         let sec = self.current_section();
@@ -714,7 +944,16 @@ impl Game {
         self.spawn(level);
         self.update_swarms(dt);
         self.update_enemies(level, dt);
-        self.update_boss(level, dt);
+        self.update_air(level, dt);
+        // debug / tests: TK_BANK_DOWN blows the laser bank as soon as it is on screen
+        if self.debug_bank || std::env::var("TK_BANK_DOWN").is_ok() {
+            if let Some(k) = self.enemies.iter().position(|e| e.kind == Kind::Bank && !e.dead && e.x < self.cam_x + SCREEN_W) {
+                self.debug_bank = false;
+                self.kill_enemy(k, Some(0), level);
+            }
+        }
+        self.update_bank(level, dt);
+        self.update_mates(level, dt);
         self.update_bullets(level, dt);
         self.update_bombs(level, dt);
         self.update_shots(level, dt);
@@ -739,7 +978,7 @@ impl Game {
     fn update_player(&mut self, level: &Level, i: usize, inp: Input, scroll_dx: f32, dt: f32) {
         let cfg = self.cfg.clone();
         let cam = self.cam_x;
-        let boss_limit = self.boss.as_ref().map(|b| b.x - 80.0).unwrap_or(f32::MAX);
+        let held = self.held;
         let p = &mut self.players[i];
         if !p.joined || !p.alive {
             return;
@@ -782,7 +1021,8 @@ impl Game {
         p.y += my * cfg.speed_y * dt;
         p.move_x = mx;
         let half_w = 64.0 * cfg.scale;
-        let fwd = (cam + SCREEN_W * cfg.forward_limit).min(boss_limit);
+        // the whole screen is open while the camera waits at the laser bank
+        let fwd = if held { cam + SCREEN_W - half_w } else { cam + SCREEN_W * cfg.forward_limit };
         p.x = p.x.clamp(cam + half_w, fwd.max(cam + half_w));
         p.y = p.y.clamp(HUD_H + 26.0 * cfg.scale, SCREEN_H - 10.0);
         // visual tilt eases in and out
@@ -813,16 +1053,44 @@ impl Game {
         // ---- cannon / laser ----
         let tip = p.local(GUN_TIP, cfg.scale);
         p.laser_end = None;
-        if inp.fire && p.laser {
-            // laser: instant beam straight ahead to the first target or terrain
-            let mut end_x = cam + SCREEN_W;
-            let mut x = tip.x;
-            while x < end_x {
-                if level.solid(x, tip.y) {
-                    end_x = x;
+        // The laser uses no fuel, but after cfg.laser_overheat s of continuous fire it
+        // overheats and the guns fall back to bullets for cfg.laser_cool s. Letting go
+        // of fire before then resets it.
+        if p.laser_hot > 0.0 {
+            p.laser_hot -= dt;
+            if p.laser_hot <= 0.0 {
+                p.laser_hot = 0.0;
+                if p.laser {
+                    self.sfx_queue.push(("plasma-up", 0.5));
+                }
+            }
+        }
+        let laser_ok = p.laser && p.laser_hot <= 0.0;
+        if !(inp.fire && laser_ok) {
+            p.laser_hold = 0.0;
+        }
+        if inp.fire && laser_ok {
+            p.laser_hold += dt;
+            if p.laser_hold >= cfg.laser_overheat {
+                p.laser_hold = 0.0;
+                p.laser_hot = cfg.laser_cool;
+                self.sfx_queue.push(("shield-down", 0.6));
+                self.message = Some((format!("{}UP LASER OVERHEATED", i + 1), 1.5));
+            }
+        }
+        let p = &mut self.players[i];
+        if inp.fire && laser_ok && p.laser_hot <= 0.0 {
+            // laser: instant beam along the ship's tilt (like the bullets) to the first
+            // target or terrain. `s` is the distance along the beam.
+            let a = p.tilt.to_radians();
+            let dir = vec2(a.cos(), a.sin());
+            let mut end_s = 0.0;
+            while end_s < 1200.0 {
+                let q = tip + dir * end_s;
+                if q.x > cam + SCREEN_W || q.y < HUD_H || q.y > SCREEN_H || level.solid(q.x, q.y) {
                     break;
                 }
-                x += 3.0;
+                end_s += 3.0;
             }
             let mut hit: Option<(usize, f32)> = None;
             for (k, e) in self.enemies.iter().enumerate() {
@@ -830,16 +1098,18 @@ impl Game {
                     continue;
                 }
                 let (hw, hh) = e.kind.half();
-                if (e.y - tip.y).abs() <= hh + 2.0 && e.x + hw > tip.x && e.x - hw < end_x {
-                    let ex = (e.x - hw).max(tip.x);
-                    if hit.map_or(true, |h| ex < h.1) {
-                        hit = Some((k, ex));
+                // where the beam crosses the enemy's front edge, and its height there
+                let s_hit = ((e.x - hw).max(tip.x) - tip.x) / dir.x.max(0.2);
+                let y = tip.y + dir.y * ((e.x - tip.x) / dir.x.max(0.2));
+                if (e.y - y).abs() <= hh + 2.0 && e.x + hw > tip.x && s_hit < end_s {
+                    if hit.map_or(true, |h| s_hit < h.1) {
+                        hit = Some((k, s_hit));
                     }
                 }
             }
             let p = &mut self.players[i];
-            if let Some((k, ex)) = hit {
-                end_x = ex;
+            if let Some((k, sh)) = hit {
+                end_s = sh;
                 let e = &self.enemies[k];
                 if p.laser_target == Some(e.id) {
                     p.laser_dwell += dt;
@@ -847,16 +1117,16 @@ impl Game {
                     p.laser_target = Some(e.id);
                     p.laser_dwell = 0.0;
                 }
-                if p.laser_dwell >= cfg.laser_dwell || e.kind == Kind::Balloon {
+                let dwell = cfg.laser_dwell * if p.laser_green { cfg.green_laser_factor } else { 1.0 };
+                if p.laser_dwell >= dwell || matches!(e.kind, Kind::Balloon | Kind::HotAir) {
                     p.laser_target = None;
-                    self.kill_enemy(k, Some(i), level);
+                    self.hit_enemy(k, i, 1, level);
                 }
             } else {
                 p.laser_target = None;
             }
-            // laser can also burn the boss core when open
             let p = &mut self.players[i];
-            p.laser_end = Some(vec2(end_x, tip.y));
+            p.laser_end = Some(tip + dir * end_s);
             p.laser_snd -= dt;
             if p.laser_snd <= 0.0 {
                 p.laser_snd = 0.25;
@@ -868,6 +1138,7 @@ impl Game {
                 let a = p.tilt.to_radians();
                 self.bullets.push(Bullet { owner: i, x: tip.x, y: tip.y, vx: a.cos() * cfg.bullet_speed, vy: a.sin() * cfg.bullet_speed, dead: false });
                 p.fire_cd = cfg.fire_interval;
+                p.fuel -= cfg.fuel_per_shot; // every bullet and bomb burns a little fuel
                 p.muzzle_t = 0.05;
                 self.sfx_queue.push(("cannon", 0.3));
             }
@@ -913,6 +1184,7 @@ impl Game {
                 dead: false,
             });
             p.reload_t = 0.0;
+            p.fuel -= cfg.fuel_per_shot;
             self.sfx_queue.push(("bomb-drop", 0.5));
         }
 
@@ -955,7 +1227,12 @@ impl Game {
                 }
             }
             None => {
+                let two = self.players[1].joined && !self.players[1].out;
+                let p = &mut self.players[i];
                 for (k, site) in self.sites.iter().enumerate() {
+                    if site.two_only && !two {
+                        continue;
+                    }
                     if inp.crane && !site.done && (belly.x - site.x).abs() < 30.0 && belly.y < site.y && site.y - belly.y < cfg.hoist_height {
                         p.hoist = Some((k, 0.0));
                         self.sfx_queue.push(("door", 0.6));
@@ -1030,59 +1307,168 @@ impl Game {
                     Some(e)
                 }
                 'O' => Some(Enemy::new(id, Kind::Balloon, x, y)),
+                'A' => {
+                    let mut e = Enemy::new(id, Kind::HotAir, x, y);
+                    e.var = (t.col * 7 + t.row) % 4; // envelope design
+                    e.t = gen_range(0.0, 6.0);
+                    Some(e)
+                }
                 'J' => {
                     let mut e = Enemy::new(id, Kind::Fighter, x, y);
+                    if self.level_no >= 2 {
+                        e.var = 2;
+                    }
                     e.ang = PI; // heading left
                     self.sfx_queue.push(("fighter-pass", 0.5));
                     Some(e)
                 }
                 'H' => Some(Enemy::new(id, Kind::Chopper, x, y)),
-                'S' => {
-                    // spawn the whole swarm at once
-                    if let Some(g) = self.swarm_of[i] {
-                        let members: Vec<usize> = (0..level.things.len()).filter(|&j| self.swarm_of[j] == Some(g)).collect();
-                        let cx = members.iter().map(|&j| level.things[j].x()).sum::<f32>() / members.len() as f32;
-                        let cy = members.iter().map(|&j| level.things[j].y()).sum::<f32>() / members.len() as f32;
-                        let si = self.swarms.len();
-                        self.swarms.push(Swarm { cx, cy, ut: 0.0, unfurled: false, target: 0 });
-                        for (m, &j) in members.iter().enumerate() {
-                            self.spawned[j] = true;
-                            let th = &level.things[j];
-                            let id = self.new_id();
-                            let mut e = Enemy::new(id, Kind::Whirler, th.x(), th.y());
-                            e.ox = th.x() - cx;
-                            e.oy = th.y() - cy;
-                            e.group = si;
-                            e.member = m;
-                            e.flip = g % 2 == 1;
-                            self.enemies.push(e);
-                        }
-                        self.sfx_queue.push(("swarm", 0.5));
+                'S' | 'Q' | 'Y' | 'X' => {
+                    self.spawn_swarm(level, i, false);
+                    if self.two_active() {
+                        self.spawn_swarm(level, i, true); // 2 players: a second swarm
                     }
                     None
                 }
-                'B' => {
-                    let ground = level.ground(x);
-                    let top = level.ceil(x).max(TILE);
-                    self.boss = Some(Boss {
-                        x: x - 75.0,
-                        cy: (ground + top) / 2.0,
-                        pods: [self.cfg.boss_pod_hp; 2],
-                        pod_fire: [0.0; 2],
-                        core: self.cfg.boss_core_hp,
-                        t: 0.0,
-                        active: false,
-                        dying: 0.0,
-                        dead: false,
-                        hit_flash: 0.0,
-                    });
-                    None
+                'Z' => {
+                    if self.bank_dead {
+                        None
+                    } else {
+                        // the laser bank rides up and down in its slot, centred on the
+                        // open height of the arena, facing out through the gap in the wall
+                        let mut top = y;
+                        while top > TILE && !level.solid(x, top - 2.0) {
+                            top -= 2.0;
+                        }
+                        let mut bot = y;
+                        while bot < SCREEN_H && !level.solid(x, bot + 2.0) {
+                            bot += 2.0;
+                        }
+                        let mut e = Enemy::new(id, Kind::Bank, x, (top + bot) / 2.0);
+                        e.oy = e.y;
+                        // swing: the open height less the bank's own height, halved
+                        e.dist = ((bot - top) * 0.5 - 70.0).max(0.0); // dist: the swing
+                        e.cd2 = 1.0;
+                        Some(e)
+                    }
                 }
                 _ => None,
             };
             if let Some(e) = e {
+                // 2 players: twice the enemies. Each gets a twin a little way off.
+                if self.two_active() {
+                    if let Some(twin) = self.twin_of(&e, level) {
+                        self.enemies.push(twin);
+                    }
+                }
+                let mut e = e;
+                e.src = i;
                 self.enemies.push(e);
             }
+        }
+    }
+
+    /// A copy of a freshly spawned enemy for the second player, placed where it fits.
+    fn twin_of(&mut self, e: &Enemy, level: &Level) -> Option<Enemy> {
+        let id = self.new_id();
+        let mut t = Enemy::new(id, e.kind, e.x, e.y);
+        t.var = e.var;
+        t.ang = e.ang;
+        t.aim = e.aim;
+        t.range = e.range;
+        match e.kind {
+            Kind::Mine | Kind::Balloon | Kind::HotAir | Kind::Fighter | Kind::Chopper => {
+                let dy = if e.y > 270.0 { -70.0 } else { 70.0 };
+                t.x = e.x + 70.0;
+                t.y = e.y + dy;
+                t.ox = t.x;
+                t.oy = t.y;
+                let room = (-20..=20).step_by(10).all(|d| !level.solid(t.x + d as f32, t.y) && !level.solid(t.x, t.y + d as f32));
+                (room && t.y > HUD_H + 20.0).then_some(t)
+            }
+            Kind::Rocket | Kind::Flak | Kind::Tower | Kind::Tank | Kind::Truck => {
+                for dx in [55.0, -55.0, 90.0, -90.0] {
+                    let nx = e.x + dx;
+                    let flat = (level.ground(nx) - level.ground(e.x)).abs() < 4.0 && level.slope_deg(nx).abs() < 12.0;
+                    let free = self.enemies.iter().all(|o| o.dead || (o.x - nx).abs() > 40.0 || (o.y - e.y).abs() > 40.0);
+                    if flat && free && level.col_at(nx).gtype == level.col_at(e.x).gtype {
+                        t.x = nx;
+                        t.ox = nx;
+                        t.y = level.ground(nx) - e.kind.half().1;
+                        t.oy = t.y;
+                        return Some(t);
+                    }
+                }
+                None
+            }
+            Kind::Turret => {
+                for dx in [55.0, -55.0] {
+                    let nx = e.x + dx;
+                    if (level.ceil(nx) - level.ceil(e.x)).abs() < 3.0 && level.ceil(nx) > 0.0 {
+                        t.x = nx;
+                        t.ox = nx;
+                        return Some(t);
+                    }
+                }
+                None
+            }
+            _ => None, // fuel, radar, drone pads, rocks, the bank: just one
+        }
+    }
+
+    /// Spawns the swarm that level thing `i` belongs to (all members at once).
+    /// `copy`: the second swarm of a 2-player game (later, other colour, offset).
+    fn spawn_swarm(&mut self, level: &Level, i: usize, copy: bool) {
+        let Some(g) = self.swarm_of[i] else { return };
+        let members: Vec<usize> = (0..level.things.len()).filter(|&j| self.swarm_of[j] == Some(g)).collect();
+        let ch = level.things[i].ch;
+        let kind = match ch {
+            'Q' => Kind::Blade,
+            'Y' => Kind::Cone,
+            'X' => Kind::Panel,
+            _ => Kind::Whirler,
+        };
+        let cx = members.iter().map(|&j| level.things[j].x()).sum::<f32>() / members.len() as f32;
+        let mut cy = members.iter().map(|&j| level.things[j].y()).sum::<f32>() / members.len() as f32;
+        let mut ut = 0.0;
+        if copy {
+            match kind {
+                Kind::Whirler | Kind::Blade => cy += if cy < 270.0 { 90.0 } else { -90.0 },
+                _ => {}
+            }
+            ut = match kind {
+                Kind::Whirler => 0.0,
+                Kind::Panel => -2.4,
+                _ => -1.3,
+            };
+        }
+        // cones dive towards the nearest player's height
+        let py = self.nearest_player(cx, cy).map(|k| self.players[k].y).unwrap_or(270.0);
+        let mut amp = (py - cy).clamp(-200.0, 200.0);
+        if amp.abs() < 80.0 {
+            amp = if cy < 270.0 { 120.0 } else { -120.0 };
+        }
+        let si = self.swarms.len();
+        let n = members.len();
+        self.swarms.push(Swarm { kind, cx: if copy && kind == Kind::Whirler { cx + 120.0 } else { cx }, cy, ut, unfurled: false, target: 0, n, amp });
+        for (m, &j) in members.iter().enumerate() {
+            self.spawned[j] = true;
+            let th = &level.things[j];
+            let id = self.new_id();
+            let mut e = Enemy::new(id, kind, th.x(), th.y());
+            e.ox = th.x() - cx;
+            e.oy = th.y() - cy;
+            e.group = si;
+            e.member = m;
+            e.flip = (g % 2 == 1) ^ copy; // colour row
+            if kind != Kind::Whirler {
+                e.x = self.cam_x + SCREEN_W + 200.0; // placed by the pattern
+            }
+            e.cd = gen_range(1.0, 3.0);
+            self.enemies.push(e);
+        }
+        if !copy {
+            self.sfx_queue.push(("swarm", 0.5));
         }
     }
 
@@ -1107,6 +1493,10 @@ impl Game {
         let cam = self.cam_x;
         let players: Vec<(f32, f32, bool)> = self.players.iter().map(|p| (p.x, p.y, p.alive)).collect();
         for s in &mut self.swarms {
+            if s.kind != Kind::Whirler {
+                s.ut += dt; // the new kinds fly a fixed pattern (see swarm_pos)
+                continue;
+            }
             if !s.unfurled {
                 s.cx -= cfg.wh_enter_speed * dt;
                 let near = players.iter().any(|&(x, y, a)| a && ((x - s.cx).powi(2) + (y - s.cy).powi(2)).sqrt() < 300.0);
@@ -1145,6 +1535,7 @@ impl Game {
         let nearest: Vec<Option<usize>> = self.enemies.iter().map(|e| self.nearest_player(e.x, e.y)).collect();
         let pl: Vec<(f32, f32, bool)> = self.players.iter().map(|p| (p.x, p.y, p.alive && !p.falling)).collect();
         let mut next_id = self.next_id;
+        let l2 = self.level_no >= 2;
 
         for (k, e) in self.enemies.iter_mut().enumerate() {
             if e.dead {
@@ -1304,6 +1695,73 @@ impl Game {
                         kills.push(k);
                     }
                 }
+                Kind::Fighter if l2 => {
+                    // Level 2 fighters wander about the screen and stay until shot down.
+                    // Every 3-8 s the nose glows (state 11) for cfg.l2_fighter_warn s, then
+                    // they fire one aimed shot. ox/oy = the spot they're heading for
+                    // (ox is screen-relative, so they keep up with the scroll).
+                    if e.state < 10 {
+                        e.state = 10;
+                        e.cd = gen_range(cfg.l2_fighter_fire.0, cfg.l2_fighter_fire.1);
+                        e.retarget = 0.0;
+                        e.cd2 = 0.0;
+                    }
+                    e.cd2 -= dt;
+                    let pick = |e: &mut Enemy| {
+                        for _ in 0..12 {
+                            let rx = gen_range(0.35, 0.92) * SCREEN_W;
+                            let wx = cam + rx;
+                            let top = level.ceil(wx).max(HUD_H) + 45.0;
+                            let bot = level.ground(wx) - 55.0;
+                            if bot > top {
+                                e.ox = rx;
+                                e.oy = gen_range(top, bot);
+                                return;
+                            }
+                        }
+                    };
+                    if e.cd2 <= 0.0 {
+                        e.cd2 = gen_range(1.2, 2.8);
+                        pick(e);
+                    }
+                    let tx = cam + e.ox;
+                    let d = vec2(tx - e.x, e.oy - e.y);
+                    let sp = cfg.fighter_speed * cfg.l2_fighter_speed;
+                    // turn towards the target point; keep the nose pointing left-ish
+                    let want = d.y.atan2(d.x);
+                    let mut diff = want - e.ang;
+                    while diff > PI {
+                        diff -= 2.0 * PI;
+                    }
+                    while diff < -PI {
+                        diff += 2.0 * PI;
+                    }
+                    if d.length() > 12.0 {
+                        e.ang += diff.clamp(-3.0 * dt, 3.0 * dt);
+                        let v = vec2(e.ang.cos(), e.ang.sin()) * sp * (d.length() / 120.0).min(1.0);
+                        let (nx, ny) = (e.x + v.x * dt + 0.0, e.y + v.y * dt);
+                        if level.solid(nx, ny) || level.solid(nx - 24.0, ny) || level.solid(nx + 24.0, ny) {
+                            e.cd2 = 0.0; // heading into the land: pick somewhere else
+                        } else {
+                            e.x = nx;
+                            e.y = ny;
+                        }
+                    }
+                    // never drift off the left of the screen
+                    e.x = e.x.max(cam + 40.0);
+                    if e.cd <= cfg.l2_fighter_warn && e.state == 10 {
+                        e.state = 11; // nose glows: about to fire
+                    }
+                    if e.cd <= 0.0 {
+                        e.state = 10;
+                        e.cd = gen_range(cfg.l2_fighter_fire.0, cfg.l2_fighter_fire.1);
+                        if palive {
+                            let face = if e.ang.cos() < 0.0 { -1.0 } else { 1.0 };
+                            new_shots.push(aimed(e.x + face * 33.0, e.y, cfg.e_bullet_speed * 0.5, ShotKind::Bullet));
+                            sounds.push(("enemy-shot", 0.45));
+                        }
+                    }
+                }
                 Kind::Fighter => {
                     // heading `ang`: PI = flying left
                     if e.state == 0 {
@@ -1386,7 +1844,76 @@ impl Game {
                         }
                     }
                 }
-                Kind::Whirler => {} // moved by its swarm below
+                Kind::Whirler | Kind::Blade | Kind::Cone => {} // moved by their swarm below
+                Kind::Panel => {
+                    // twin-panel fighters take the odd potshot
+                    if palive && e.cd <= 0.0 && e.x > cam + 40.0 && e.x < cam + SCREEN_W - 20.0 && dx < 0.0 {
+                        e.cd = gen_range(2.2, 3.6);
+                        new_shots.push(aimed(e.x - 12.0, e.y, cfg.e_bullet_speed * 0.4, ShotKind::Bullet));
+                        sounds.push(("enemy-shot", 0.3));
+                    }
+                }
+                Kind::Bank => {
+                    // idle, then the mouths glow, then three beams fire to the right
+                    // (it is drawn facing right: its core, the weak spot, is on the left)
+                    if !on_screen {
+                        continue;
+                    }
+                    e.cd2 -= dt;
+                    // slow up-and-down ride (it holds a little slower while firing)
+                    let speed = if e.state == 2 { 0.35 } else { 0.8 };
+                    e.fire_t += dt * speed; // fire_t: where it is in its ride
+                    e.y = e.oy + e.dist * e.fire_t.sin();
+                    let mouths = [e.y - 22.0, e.y - 2.0, e.y + 18.0];
+                    let mx = e.x + 84.0;
+                    match e.state {
+                        0 => {
+                            if e.cd2 <= 0.0 {
+                                e.state = 1;
+                                e.cd2 = cfg.bank_telegraph;
+                            }
+                        }
+                        1 => {
+                            for &y in &mouths {
+                                telegraphs.push(vec2(mx, y));
+                            }
+                            if e.cd2 <= 0.0 {
+                                e.state = 2;
+                                e.cd2 = cfg.bank_on;
+                                sounds.push(("enemy-laser", 0.6));
+                            }
+                        }
+                        _ => {
+                            for &y in &mouths {
+                                let mut l = 0.0;
+                                while l < 900.0 && !level.solid(mx + l, y) {
+                                    l += 4.0;
+                                }
+                                // alpha < 0: drawn with the bank's own beam art
+                                lasers.push((vec2(mx, y), vec2(mx + l, y), -1.0));
+                            }
+                            if e.cd2 <= 0.0 {
+                                e.state = 0;
+                                e.cd2 = cfg.bank_idle;
+                            }
+                        }
+                    }
+                }
+                Kind::HotAir => {
+                    if e.state == 9 {
+                        // shot down: falls, tumbling, and flattens whatever it lands on
+                        e.vy += 320.0 * dt;
+                        e.y += e.vy * dt;
+                        e.ang += dt * 2.0;
+                        if level.solid(e.x, e.y + 26.0) {
+                            e.state = 10;
+                        }
+                    } else {
+                        // slow drift up and down, a little sway
+                        e.y = e.oy + (e.t * 0.55).sin() * 34.0;
+                        e.x = e.ox + (e.t * 0.35).sin() * 10.0;
+                    }
+                }
                 Kind::Balloon => {
                     e.y = e.oy + (e.t * 2.0 * PI / cfg.balloon_period).sin() * cfg.balloon_bob;
                     e.x = e.ox + (e.t * 1.3).sin() * 4.0;
@@ -1460,6 +1987,26 @@ impl Game {
                 }
             }
         }
+        // the new whirler kinds fly their swarm's pattern (screen space, set each frame)
+        for e in self.enemies.iter_mut().filter(|e| matches!(e.kind, Kind::Blade | Kind::Cone | Kind::Panel) && !e.dead) {
+            let s = &self.swarms[e.group];
+            match swarm_pos(s, e.member) {
+                Some(p) => {
+                    e.x = cam + p.x;
+                    e.y = p.y.clamp(HUD_H + 14.0, SCREEN_H - 14.0);
+                    let gone = match e.kind {
+                        Kind::Blade => s.ut > 8.5,
+                        _ => s.ut > 2.0 && p.x < -50.0,
+                    };
+                    if gone {
+                        e.dead = true;
+                    }
+                }
+                None => {
+                    e.x = cam + SCREEN_W + 200.0; // still waiting off screen
+                }
+            }
+        }
         // whirlers follow their swarm
         for e in self.enemies.iter_mut().filter(|e| e.kind == Kind::Whirler && !e.dead) {
             let s = &self.swarms[e.group];
@@ -1489,112 +2036,406 @@ impl Game {
         }
     }
 
-    fn update_boss(&mut self, level: &Level, dt: f32) {
-        let cam = self.cam_x;
-        let max_cam = level.width - SCREEN_W;
-        let target = match &self.boss {
-            Some(b) => self.nearest_player(b.x, b.cy),
-            None => return,
-        };
-        let Some(b) = self.boss.as_mut() else { return };
-        if b.dead {
+    /// The laser bank's death throes, the gate opening, and the scroll starting again.
+    fn update_bank(&mut self, level: &Level, dt: f32) {
+        self.bank_flash -= dt;
+        if !self.bank_dead {
             return;
         }
-        b.hit_flash -= dt;
-        if !b.active {
-            if cam >= max_cam - 1.0 {
-                b.active = true;
-                self.message = Some(("BASE CORE".into(), 2.0));
-            }
-            return;
-        }
-        if b.dying > 0.0 {
-            b.dying -= dt;
-            if gen_range(0.0, 1.0) < 0.3 {
-                let (x, y) = (b.x + gen_range(-10.0, 150.0), b.cy + gen_range(-130.0, 130.0));
-                self.fx.explode(x, y, gen_range(1.0, 2.2));
-                self.sfx_queue.push(("explode-big", 0.6));
-            }
-            if b.dying <= 0.0 {
-                b.dead = true;
-                self.fx.explode(b.x + 40.0, b.cy, 4.0);
-                self.phase = Phase::Clear(0.0);
-                for p in self.players.iter_mut() {
-                    if p.joined && p.alive {
-                        // fuel bonus at the end of the level
-                        p.score += (p.fuel * 100.0).round() as i32 * 50;
-                    }
+        if self.bank_boom > 0.0 {
+            self.bank_boom -= dt;
+            if let Some(w) = self.bank_wreck {
+                if gen_range(0.0, 1.0) < 0.35 {
+                    let (x, y) = (w.x + gen_range(-50.0, 50.0), w.y + gen_range(-40.0, 40.0));
+                    self.fx.explode(x, y, gen_range(0.8, 1.8));
+                    self.sfx_queue.push(("explode-big", 0.5));
                 }
-                self.message = None;
-                self.sfx_queue.push(("extra-life", 0.8));
+            }
+            if self.bank_boom <= 0.0 {
+                self.message = Some(("LASER DOWN  FLY OUT THROUGH THE GAP".into(), 2.5));
+                self.sfx_queue.push(("door", 0.8));
             }
             return;
         }
-        b.t += dt;
-        for i in 0..2 {
-            b.pod_fire[i] -= dt;
-            if b.pods[i] <= 0 {
-                continue;
-            }
-            // volleys while the core is closed: 3 aimed bullets every ~0.9 s
-            let ph = b.t % 5.0;
-            if ph < 3.0 && ((b.t * 10.0) as i32 + i as i32 * 4) % 9 == 0 && b.pod_fire[i] <= -0.05 {
-                if let Some(t) = target {
-                    let p = &self.players[t];
-                    let from = b.pod_pos(i) - vec2(18.0, 0.0);
-                    let d = vec2(p.x - from.x, p.y - from.y).normalize_or_zero() * self.cfg.e_bullet_speed * 0.45;
-                    self.shots.push(Shot { kind: ShotKind::Bullet, x: from.x, y: from.y, vx: d.x, vy: d.y, accel: 0.0, t: 0.0, dead: false, hit_mask: [false; 2] });
-                    b.pod_fire[i] = 0.12;
-                    self.sfx_queue.push(("enemy-shot", 0.35));
-                }
+        if self.gate_t < 1.0 {
+            self.gate_t = (self.gate_t + dt / 1.5).min(1.0);
+            if self.gate_t > 0.6 {
+                level.gate_open.set(true);
             }
         }
     }
 
-    fn damage_boss(&mut self, p: Vec2, amount: i32, by: usize) -> bool {
-        let Some(b) = self.boss.as_mut() else { return false };
-        if b.dead || !b.active || b.dying > 0.0 {
-            return false;
+    /// Teammates: they fly in from the right after the bank, turn round and fly with
+    /// the players (keeping clear of the hills) until the airbase.
+    /// Level 2 air: falling hot air balloons, thunderclouds and radio messages.
+    fn update_air(&mut self, level: &Level, dt: f32) {
+        let cam = self.cam_x;
+        // shot-down hot air balloons crush whatever they fall on
+        for k in 0..self.enemies.len() {
+            let (kind, state, x, y, by) = {
+                let e = &self.enemies[k];
+                (e.kind, e.state, e.x, e.y, e.target)
+            };
+            if kind != Kind::HotAir || self.enemies[k].dead || state < 9 {
+                continue;
+            }
+            let owner = if by < 2 { Some(by) } else { None };
+            for j in 0..self.enemies.len() {
+                let o = &self.enemies[j];
+                if j != k && !o.dead && o.kind != Kind::Bank && o.contains(vec2(x, y + 24.0), 14.0) {
+                    self.kill_enemy(j, owner, level);
+                }
+            }
+            if state == 10 {
+                self.enemies[k].state = 11;
+                self.kill_enemy(k, owner, level);
+                self.fx.explode(x, y + 10.0, 1.3);
+            }
         }
+        // thunderclouds: an updraft below them, jolts inside, and lightning
+        let mut struck = Vec::new();
+        for st in &mut self.storms {
+            if st.x < cam - 500.0 || st.x > cam + SCREEN_W + 500.0 {
+                continue;
+            }
+            let bottom = st.y + 85.0;
+            for p in self.players.iter_mut() {
+                if !p.alive || !p.joined {
+                    continue;
+                }
+                if (p.x - st.x).abs() < 230.0 && p.y > st.y - 85.0 && p.y < bottom + 180.0 {
+                    if p.y > bottom - 20.0 {
+                        let pull = 1.0 - ((p.y - bottom) / 180.0).clamp(0.0, 1.0);
+                        p.y -= 240.0 * pull * dt;
+                    }
+                    // rough air
+                    p.y += gen_range(-1.6, 1.6);
+                    p.tilt += gen_range(-3.0, 3.0);
+                }
+            }
+            st.strike_t -= dt;
+            st.cd -= dt;
+            if st.cd <= 0.0 && st.x > cam && st.x < cam + SCREEN_W {
+                st.cd = gen_range(2.0, 4.0);
+                st.strike_t = 0.35;
+                st.strike_x = st.x + gen_range(-170.0, 170.0);
+                st.bolt = gen_range(0, 4);
+                st.hit = false;
+                struck.push(vec2(st.strike_x, bottom + 150.0));
+            }
+            if st.strike_t > 0.0 && !st.hit {
+                for (i, p) in self.players.iter_mut().enumerate() {
+                    if p.alive && p.joined && (p.x - st.strike_x).abs() < 28.0 && p.y > bottom - 10.0 && p.y < bottom + 380.0 {
+                        // lightning never costs a life: it takes the laser and the shield
+                        st.hit = true;
+                        p.laser = false;
+                        p.laser_green = false;
+                        p.shield = 0.0;
+                        self.message = Some((format!("{}UP STRUCK BY LIGHTNING", i + 1), 2.0));
+                    }
+                }
+            }
+        }
+        for q in struck {
+            self.fx.flash(q.x, q.y, 260.0, 0.25, Color::new(0.8, 0.85, 1.0, 1.0));
+            self.sfx_queue.push(("explode-big", 0.4));
+        }
+        // radio: the escort's farewell after takeoff, then one per `!` marker
+        if let Some((_, t)) = &mut self.radio {
+            *t += dt;
+            if *t > 5.0 {
+                self.radio = None;
+            }
+        }
+        if let Some((col, msg)) = level.radios.get(self.radio_next) {
+            if cam + SCREEN_W * 0.5 >= *col as f32 * TILE {
+                self.radio = Some((msg.clone(), 0.0));
+                self.radio_next += 1;
+                self.sfx_queue.push(("checkpoint", 0.4));
+            }
+        }
+    }
+
+    fn update_mates(&mut self, level: &Level, dt: f32) {
+        let cam = self.cam_x;
+        // they join once we are out of the base (its back wall has gone off the left
+        // edge), so they never have to fly through the walls
+        let out = level.hold_col.map_or(true, |h| cam > (h + 42) as f32 * TILE);
+        if self.level_no == 1 && self.bank_dead && self.gate_t >= 1.0 && self.mates.is_empty() && self.bank_boom <= 0.0 && out {
+            for id in 0..2 {
+                let y = 100.0 + id as f32 * 60.0;
+                self.mates.push(Mate { id, x: cam + SCREEN_W + 80.0 + id as f32 * 70.0, y, state: 0, t: 0.0, face_left: true, gear: 0.0, anim: id as f32, cd: 0.6 + id as f32 * 0.3 });
+            }
+            self.message = Some(("TEAMMATES INBOUND".into(), 2.0));
+            self.sfx_queue.push(("checkpoint", 0.6));
+        }
+        // the players' average height, to fly alongside
+        let alive: Vec<&Player> = self.players.iter().filter(|p| p.alive).collect();
+        let py = if alive.is_empty() { 200.0 } else { alive.iter().map(|p| p.y).sum::<f32>() / alive.len() as f32 };
+        let ships: Vec<Vec2> = alive.iter().map(|p| vec2(p.x, p.y)).collect();
+        // the highest a ship can safely be (top) and lowest (bottom) over a stretch of land
+        let band = |x0: f32, x1: f32| {
+            let (mut top, mut bot) = (HUD_H + 30.0, SCREEN_H);
+            let mut x = x0;
+            while x < x1 {
+                bot = bot.min(level.ground(x));
+                if level.ceil(x) > 0.0 {
+                    top = top.max(level.ceil(x) + 45.0);
+                }
+                x += 8.0;
+            }
+            (top, bot - 60.0)
+        };
+        let mut new_shots = Vec::new();
+        for m in &mut self.mates {
+            m.t += dt;
+            m.anim += dt;
+            m.cd -= dt;
+            match m.state {
+                0 | 1 | 2 => {
+                    let (mut tx, mut ty) = match m.state {
+                        0 => (m.x - 320.0 * dt, m.y),
+                        1 => (m.x + 60.0 * dt, m.y),
+                        _ => (cam + 260.0 + m.id as f32 * 90.0, py + if m.id == 0 { -80.0 } else { 80.0 }),
+                    };
+                    // in formation they lean towards whatever they're shooting at
+                    let target = self.enemies.iter().filter(|e| {
+                        !e.dead && !matches!(e.kind, Kind::Fuel | Kind::Pad | Kind::Rock) && e.x > m.x + 30.0 && e.x < cam + SCREEN_W - 10.0 && (e.y - m.y).abs() < 160.0
+                    }).min_by(|a, b| (a.x - m.x).abs().total_cmp(&(b.x - m.x).abs()));
+                    if m.state == 2 {
+                        if let Some(e) = target {
+                            ty = ty * 0.5 + e.y * 0.5;
+                            if m.cd <= 0.0 {
+                                m.cd = gen_range(0.28, 0.5);
+                                let from = vec2(m.x + 40.0, m.y + 6.0);
+                                let d = (vec2(e.x, e.y) - from).normalize_or_zero();
+                                new_shots.push((from, d * 620.0, m.id));
+                            }
+                        }
+                    }
+                    // give the players room: slide past rather than sit on top of them
+                    for q in &ships {
+                        if (q.x - m.x).abs() < 110.0 && (q.y - ty).abs() < 60.0 {
+                            ty = if ty < q.y { q.y - 60.0 } else { q.y + 60.0 };
+                        }
+                    }
+                    // never into the land: keep inside the safe band ahead and below
+                    let (top, bot) = band(m.x - 70.0, m.x + 200.0);
+                    ty = ty.clamp(top, bot.max(top));
+                    // no room above or below a player here (the mountain): fly on ahead instead
+                    if m.state == 2 && ships.iter().any(|q| (q.x - tx).abs() < 110.0 && (q.y - ty).abs() < 55.0) {
+                        tx += 170.0;
+                    }
+                    m.x += (tx - m.x).clamp(-320.0 * dt, 320.0 * dt);
+                    m.y += (ty - m.y).clamp(-240.0 * dt, 240.0 * dt);
+                    // and if the land still got close (a steep slope), climb straight away
+                    if level.solid(m.x + 40.0, m.y + 34.0) || level.solid(m.x - 40.0, m.y + 34.0) {
+                        m.y -= 260.0 * dt;
+                    }
+                    if m.state == 0 && m.x < cam + SCREEN_W * (0.62 + m.id as f32 * 0.1) {
+                        m.state = 1;
+                        m.t = 0.0;
+                    } else if m.state == 1 {
+                        // turn round: the sprite squashes to nothing and comes back facing right
+                        if m.t > 0.25 {
+                            m.face_left = false;
+                        }
+                        if m.t > 0.5 {
+                            m.state = 2;
+                        }
+                    }
+                }
+                5 => {
+                    // level 2: off on their own mission, up and away to the right
+                    m.x += 260.0 * dt;
+                    m.y -= 110.0 * dt;
+                }
+                _ => {}
+            }
+        }
+        if !new_shots.is_empty() {
+            self.sfx_queue.push(("cannon", 0.12));
+        }
+        self.mate_shots.extend(new_shots);
+        self.mates.retain(|m| m.state != 5 || m.y > -80.0);
+
+        // their shots: straight lines that pop whatever they touch (never the players)
+        let mut kills = Vec::new();
+        for s in &mut self.mate_shots {
+            s.0 += s.1 * dt;
+            if level.solid(s.0.x, s.0.y) {
+                s.1 = Vec2::ZERO;
+                continue;
+            }
+            if let Some(k) = self.enemies.iter().position(|e| !e.dead && e.kind != Kind::Rock && e.contains(s.0, 2.0)) {
+                kills.push(k);
+                s.1 = Vec2::ZERO;
+            }
+        }
+        self.mate_shots.retain(|s| s.1 != Vec2::ZERO && s.0.x < cam + SCREEN_W + 20.0 && s.0.y > 0.0 && s.0.y < SCREEN_H);
+        for k in kills {
+            if self.enemies[k].kind == Kind::Bank {
+                continue;
+            }
+            self.kill_enemy(k, None, level);
+        }
+    }
+
+    /// The camera has reached the airbase: everyone heads for a pad.
+    fn start_landing(&mut self) {
+        self.phase = Phase::Landing(0.0);
+        self.message = Some(("HOME BASE  LAND ON THE PADS".into(), 3.0));
+        self.shots.clear();
+        self.bullets.clear();
+        self.bombs.clear();
+        self.pickups.clear();
+        self.mate_shots.clear();
+        for p in self.players.iter_mut() {
+            p.laser_end = None;
+            p.hoist = None;
+        }
+        for m in &mut self.mates {
+            m.state = 3;
+            m.face_left = false;
+        }
+    }
+
+    fn update_landing(&mut self, t: f32, dt: f32) {
+        let pads = self.pads.clone();
+        let door = self.buildings.last().map(|b| b.x).unwrap_or(f32::MAX);
+        // the players land on the last two pads, teammates on the two before them
+        let n = pads.len();
+        let mut new_walkers = Vec::new();
+        // fly to (x, ground - 110), then sink onto the wheels with the gear down
+        let fly = |x: &mut f32, y: &mut f32, gear: &mut f32, pad: Vec2| -> bool {
+            let dx = pad.x - *x;
+            *x += dx.clamp(-170.0 * dt, 170.0 * dt);
+            let ty = if dx.abs() > 6.0 { pad.y - 110.0 } else { pad.y - LAND_Y };
+            *y += (ty - *y).clamp(-150.0 * dt, if dx.abs() > 6.0 { 150.0 } else { 70.0 } * dt);
+            if dx.abs() < 40.0 {
+                *gear = (*gear + dt * 2.0).min(1.0);
+            }
+            dx.abs() < 1.0 && (*y - (pad.y - LAND_Y)).abs() < 0.5
+        };
         for i in 0..2 {
-            if b.pods[i] > 0 && p.distance(b.pod_pos(i)) < 16.0 {
-                b.pods[i] -= amount;
-                b.hit_flash = 0.08;
-                if b.pods[i] <= 0 {
-                    let pp = b.pod_pos(i);
-                    self.fx.explode(pp.x, pp.y, 1.6);
-                    self.sfx_queue.push(("explode-big", 0.6));
-                    self.players[by].score += 2000;
-                } else {
-                    self.fx.sparks(p.x, p.y, 4, 120.0, Color::new(1.0, 0.9, 0.5, 1.0));
+            let p = &mut self.players[i];
+            if !p.joined || !p.alive || p.landed {
+                if p.landed {
+                    p.anim += dt * 0.3; // rotors winding down
                 }
-                return true;
+                continue;
+            }
+            p.anim += dt;
+            p.tilt *= 1.0 - (dt * 5.0).min(1.0);
+            p.shield = 0.0;
+            if let Some(&pad) = pads.get((n + i).wrapping_sub(2)) {
+                if fly(&mut p.x, &mut p.y, &mut p.gear, pad) {
+                    p.landed = true;
+                    new_walkers.push(Walker { who: i, x: pad.x + 12.0, y: pad.y - 10.5, delay: 0.6, t: 0.0, inside: false });
+                }
             }
         }
-        let c = b.core_pos();
-        if (p.x - c.x).abs() < 16.0 && (p.y - c.y).abs() < 24.0 {
-            if b.core_open() {
-                b.core -= amount;
-                b.hit_flash = 0.08;
-                self.fx.sparks(p.x, p.y, 6, 160.0, Color::new(1.0, 0.6, 0.3, 1.0));
-                if b.core <= 0 {
-                    b.dying = 2.5;
-                    self.players[by].score += 10000;
-                    self.sfx_queue.push(("explode-big", 1.0));
-                }
-            } else {
-                self.fx.sparks(p.x, p.y, 3, 100.0, Color::new(0.8, 0.8, 1.0, 1.0));
+        for m in &mut self.mates {
+            m.anim += if m.state == 4 { dt * 0.3 } else { dt };
+            if m.state != 3 {
+                continue;
             }
-            return true;
+            if let Some(&pad) = pads.get((n + m.id).wrapping_sub(4)) {
+                if fly(&mut m.x, &mut m.y, &mut m.gear, pad) {
+                    m.state = 4;
+                    new_walkers.push(Walker { who: 2 + m.id, x: pad.x + 12.0, y: pad.y - 10.5, delay: 0.3, t: 0.0, inside: false });
+                }
+            }
         }
-        if p.x > b.x && (p.y - b.cy).abs() < 142.0 {
-            self.fx.sparks(p.x, p.y, 2, 80.0, Color::new(0.8, 0.8, 1.0, 1.0));
-            return true;
+        self.walkers.extend(new_walkers);
+        for w in &mut self.walkers {
+            if w.inside {
+                continue;
+            }
+            w.delay -= dt;
+            if w.delay > 0.0 {
+                continue;
+            }
+            w.t += dt;
+            w.x += 75.0 * dt;
+            if w.x >= door {
+                w.inside = true;
+                self.sfx_queue.push(("door", 0.4));
+            }
         }
-        false
+        // everyone inside: the level 2 code
+        let landed_all = self.players.iter().all(|p| !p.joined || !p.alive || p.landed) && self.mates.iter().all(|m| m.state == 4);
+        let all_in = !self.walkers.is_empty() && self.walkers.iter().all(|w| w.inside);
+        if self.code_t <= 0.0 && ((landed_all && all_in) || t > 25.0) {
+            self.code_t = 0.001;
+            for p in self.players.iter_mut() {
+                if p.joined && p.alive {
+                    p.score += (p.fuel * 100.0).round() as i32 * 50; // fuel bonus
+                }
+            }
+            self.sfx_queue.push(("extra-life", 0.8));
+        } else if self.code_t > 0.0 {
+            self.code_t += dt;
+        }
+        for p in &self.players {
+            self.hiscore = self.hiscore.max(p.score);
+        }
+    }
+
+    /// Level 2 start: rotors spin up on the pads, then everyone lifts off.
+    fn update_takeoff(&mut self, t: f32, dt: f32) {
+        let rise = ((t - 1.2) / (TAKEOFF_S - 1.2)).clamp(0.0, 1.0);
+        let pads = self.pads.clone();
+        for i in 0..2 {
+            let p = &mut self.players[i];
+            if !p.joined {
+                continue;
+            }
+            p.alive = true;
+            p.anim += dt * (0.3 + 0.7 * (t / 1.2).min(1.0));
+            if let Some(&pad) = pads.get(2 + i) {
+                p.y = pad.y - LAND_Y - 130.0 * ease(rise);
+                p.x = pad.x;
+            }
+            p.gear = 1.0 - ((t - 1.6) / 0.6).clamp(0.0, 1.0);
+        }
+        for m in &mut self.mates {
+            m.anim += dt;
+            if let Some(&pad) = pads.get(m.id) {
+                if m.state == 4 {
+                    m.y = pad.y - LAND_Y - 130.0 * ease(rise);
+                    m.gear = 1.0 - ((t - 1.6) / 0.6).clamp(0.0, 1.0);
+                    if t > TAKEOFF_S - 0.3 {
+                        m.state = 5; // they peel off on their own mission
+                    }
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------- kills
+
+    /// `amount` hits on enemy k from player `by`: armoured things need several
+    /// (cfg.armour_hits, the laser bank cfg.bank_hp), everything else dies.
+    fn hit_enemy(&mut self, k: usize, by: usize, amount: i32, level: &Level) {
+        let e = &mut self.enemies[k];
+        let need = match e.kind {
+            Kind::Bank => self.cfg.bank_hp,
+            _ if e.armoured() => self.cfg.armour_hits,
+            _ => 1,
+        };
+        e.hits += amount;
+        if e.hits >= need {
+            self.kill_enemy(k, Some(by), level);
+            return;
+        }
+        let (x, y, bank) = (e.x, e.y, e.kind == Kind::Bank);
+        if bank {
+            self.bank_flash = 0.08;
+            self.fx.sparks(x - 14.0, y + gen_range(-14.0, 14.0), 5, 150.0, Color::new(1.0, 0.8, 0.4, 1.0));
+            self.sfx_queue.push(("shield-hit", 0.3));
+        }
+    }
 
     /// Destroys enemy k. `by` = the player who gets the points.
     fn kill_enemy(&mut self, k: usize, by: Option<usize>, level: &Level) {
@@ -1635,11 +2476,54 @@ impl Game {
             return;
         }
         e.dead = true;
-        let (kind, x, y) = (e.kind, e.x, e.y);
+        let (kind, x, y, src) = (e.kind, e.x, e.y, e.src);
+        // in the base (section 6 on), shot mines, rocks and the bank stay gone after a restart
+        if self.level_no == 1 && matches!(kind, Kind::Mine | Kind::Rock | Kind::Bank) && src < self.gone.len() {
+            let base = self.sections.iter().find(|s| s.1 == 6).map(|s| s.0 as f32 * TILE);
+            if base.is_some_and(|b| x >= b - TILE) {
+                self.gone[src] = true;
+            }
+        }
         let big = matches!(kind, Kind::Fuel | Kind::Tank | Kind::Truck | Kind::Tower | Kind::Radar | Kind::Flak);
+        if kind == Kind::HotAir && self.enemies[k].state < 9 {
+            // first hit: the envelope bursts and it drops (it stays an enemy while it falls)
+            let e = &mut self.enemies[k];
+            e.dead = false;
+            e.state = 9;
+            e.vy = 20.0;
+            e.target = by.unwrap_or(usize::MAX);
+            self.fx.sparks(x, y - 14.0, 12, 160.0, Color::new(1.0, 0.7, 0.4, 1.0));
+            self.sfx_queue.push(("explode-small", 0.6));
+            if let Some(p) = by {
+                self.players[p].score += kind.score();
+            }
+            return;
+        }
         if kind == Kind::Balloon {
             blasts.push((x, y, by));
             self.sfx_queue.push(("explode-big", 0.9));
+        } else if kind == Kind::Bank {
+            // the laser bank goes up: a chain of explosions, then the gate opens
+            self.bank_dead = true;
+            self.bank_boom = 2.2;
+            self.bank_wreck = Some(vec2(x + 29.0, y + 2.0));
+            self.fx.explode(x + 20.0, y, 3.0);
+            self.fx.flash(x + 20.0, y, 200.0, 0.6, Color::new(1.0, 0.8, 0.5, 1.0));
+            self.sfx_queue.push(("explode-big", 1.0));
+            self.message = Some(("LASER BANK DESTROYED".into(), 2.5));
+            self.lasers.clear();
+            if let Some(p) = by {
+                self.players[p].score += 10000;
+            }
+            // and it leaves fuel for everyone still flying
+            for p in 0..2 {
+                if self.players[p].joined && !self.players[p].out {
+                    let fx = x - 40.0 - p as f32 * 26.0;
+                    self.pickups.push(Pickup { owner: p, kind: PickKind::Fuel, x: fx, y: y - 20.0 + p as f32 * 30.0, t: 0.0, dead: false });
+                    self.pickups.push(Pickup { owner: p, kind: PickKind::Fuel, x: fx - 40.0, y: y + 10.0 + p as f32 * 30.0, t: 0.0, dead: false });
+                }
+            }
+            return;
         } else if kind == Kind::Rock {
             self.fx.sparks(x, y + 6.0, 10, 120.0, Color::new(0.8, 0.7, 0.6, 1.0));
             return;
@@ -1665,12 +2549,13 @@ impl Game {
                 self.pickups.push(Pickup { owner: p, kind: PickKind::Life, x: cx, y: cy, t: 0.0, dead: false });
             }
             // random pickup drops, only what this player can use
-            if kind != Kind::Whirler && gen_range(0.0, 1.0) < self.cfg.drop_chance {
+            let swarmer = matches!(kind, Kind::Whirler | Kind::Blade | Kind::Cone | Kind::Panel);
+            if !swarmer && gen_range(0.0, 1.0) < self.cfg.drop_chance {
                 let pl = &self.players[p];
                 let r = gen_range(0.0, 1.0);
                 let pk = if pl.shield < 0.34 && r < 0.4 {
                     PickKind::Shield
-                } else if !pl.laser && r > 0.8 {
+                } else if (!pl.laser || (self.level_no >= 2 && !pl.laser_green)) && r > 0.8 {
                     PickKind::Laser
                 } else {
                     PickKind::Fuel
@@ -1770,19 +2655,17 @@ impl Game {
                 }
                 if let Some(k) = self.enemies.iter().position(|e| !e.dead && e.contains(q, 2.0)) {
                     let need = if self.enemies[k].armoured() { self.cfg.armour_hits } else { 1 };
-                    self.enemies[k].hits += 1;
-                    if self.enemies[k].hits >= need {
+                    if self.enemies[k].kind == Kind::Bank {
+                        self.hit_enemy(k, owner, 1, level);
+                    } else if self.enemies[k].hits + 1 >= need {
                         self.kill_enemy(k, Some(owner), level);
                     } else {
+                        self.enemies[k].hits += 1;
                         // a dent: sparks and a quick flash so you can see it counted
                         self.fx.sparks(q.x, q.y, 6, 140.0, Color::new(1.0, 0.9, 0.6, 1.0));
                         self.fx.flash(q.x, q.y, 18.0, 0.12, Color::new(1.0, 0.8, 0.5, 0.8));
                         self.sfx_queue.push(("shield-hit", 0.35));
                     }
-                    hit = true;
-                    break;
-                }
-                if self.damage_boss(q, 1, owner) {
                     hit = true;
                     break;
                 }
@@ -1822,9 +2705,6 @@ impl Game {
             if !boom {
                 boom = self.enemies.iter().any(|e| !e.dead && e.kind != Kind::Rock && e.contains(nose, 2.0));
             }
-            if !boom {
-                boom = self.damage_boss(nose, 3, owner);
-            }
             if boom {
                 self.bombs[bi].dead = true;
                 self.fx.anim(AnimKind::GroundBlast, x, y - 10.0, 0.0, 0.05, 1.0);
@@ -1838,7 +2718,11 @@ impl Game {
                         let (hw, hh) = e.kind.half();
                         let q = vec2(x.clamp(e.x - hw, e.x + hw), y.clamp(e.y - hh, e.y + hh));
                         if q.distance(vec2(x, y)) < 22.0 {
-                            self.kill_enemy(k, Some(owner), level);
+                            if e.kind == Kind::Bank {
+                                self.hit_enemy(k, owner, 3, level);
+                            } else {
+                                self.kill_enemy(k, Some(owner), level);
+                            }
                         }
                     }
                 }
@@ -1985,9 +2869,13 @@ impl Game {
                     break;
                 }
             }
-            if let Some(b) = &self.boss {
-                if !b.dead && c.x + h.x > b.x && (c.y - b.cy).abs() < 142.0 {
-                    crash = true;
+            // the laser bank's body is as hard as the walls (its core faces left)
+            for e in &self.enemies {
+                if e.kind == Kind::Bank && !e.dead {
+                    let (bx, by) = (e.x + 29.0, e.y + 2.0);
+                    if c.x + h.x > bx - 40.0 && c.x - h.x < bx + 56.0 && (c.y - by).abs() < h.y + 40.0 {
+                        crash = true;
+                    }
                 }
             }
             if crash {
@@ -2008,7 +2896,7 @@ impl Game {
             // enemy bodies (rams)
             for k in 0..self.enemies.len() {
                 let e = &self.enemies[k];
-                if e.dead {
+                if e.dead || e.kind == Kind::Bank {
                     continue;
                 }
                 let (hw, hh) = e.kind.half();
@@ -2040,9 +2928,56 @@ impl Game {
 
     pub fn draw_world(&self, level: &Level, sp: &Sprites, ph: &Placeholders, glow: &Texture2D, add: &Material) {
         let t = self.time;
+        // airbase: pads and the building
+        for (k, pad) in self.pads.iter().enumerate() {
+            // start pads: purple, green, P1, P2; the last two are always P1 and P2
+            let n = self.pads.len();
+            let role = if k + 2 >= n { 2 + k + 2 - n } else { k % 4 };
+            let c = [Color::new(0.75, 0.5, 1.0, 1.0), Color::new(0.4, 1.0, 0.5, 1.0), crate::hud::player_color(0), crate::hud::player_color(1)][role];
+            draw_rectangle(pad.x - 34.0, pad.y - 3.0, 68.0, 3.0, Color::new(0.16, 0.15, 0.24, 1.0));
+            draw_rectangle(pad.x - 34.0, pad.y - 3.0, 68.0, 1.0, c);
+            draw_rectangle(pad.x - 30.0, pad.y - 4.0, 4.0, 1.0, Color::new(1.0, 0.9, 0.4, 1.0));
+            draw_rectangle(pad.x + 26.0, pad.y - 4.0, 4.0, 1.0, Color::new(1.0, 0.9, 0.4, 1.0));
+        }
+        let last = self.buildings.len().saturating_sub(1);
+        for (bi, &b) in self.buildings.iter().enumerate() {
+            // the door opens as the pilots reach it (only the last building takes them in)
+            let near = if bi < last { f32::MAX } else { self.walkers.iter().filter(|w| !w.inside && w.delay <= 0.0).map(|w| b.x - w.x).fold(f32::MAX, f32::min) };
+            let frame = if near < 30.0 { 2 } else if near < 70.0 { 1 } else { 0 };
+            let h = sp.building.size(1.0).y;
+            sp.building.draw(0, frame, b.x, b.y - h / 2.0 + 1.0, 1.0, 0.0, false, WHITE);
+        }
+        // the gate in the base wall slides up into the roof
+        if !level.gates.is_empty() && self.gate_t < 1.0 {
+            let mut cols: Vec<usize> = level.gates.iter().map(|g| g.0).collect();
+            cols.dedup();
+            for c in cols {
+                let rs: Vec<usize> = level.gates.iter().filter(|g| g.0 == c).map(|g| g.1).collect();
+                let y0 = (*rs.iter().min().unwrap() + 1) as f32 * TILE;
+                let y1 = (*rs.iter().max().unwrap() + 2) as f32 * TILE;
+                let bot = y1 - (y1 - y0) * ease(self.gate_t);
+                let x = c as f32 * TILE;
+                draw_rectangle(x, y0, TILE, bot - y0, Color::new(0.3, 0.3, 0.4, 1.0));
+                let mut yy = y0 + 6.0;
+                while yy < bot - 6.0 {
+                    draw_rectangle(x + 2.0, yy, TILE - 4.0, 2.0, Color::new(0.45, 0.46, 0.58, 1.0));
+                    yy += 10.0;
+                }
+                let mut k = 0;
+                while (k as f32) * 4.0 < TILE {
+                    let col = if k % 2 == 0 { Color::new(1.0, 0.8, 0.25, 1.0) } else { Color::new(0.15, 0.14, 0.2, 1.0) };
+                    draw_rectangle(x + k as f32 * 4.0, bot - 5.0, 4.0, 5.0, col);
+                    k += 1;
+                }
+                draw_rectangle(x, y0, 1.0, bot - y0, Color::new(0.7, 0.7, 0.8, 1.0));
+            }
+        }
+        if let Some(w) = self.bank_wreck {
+            sp.bank.draw(0, 8, w.x, w.y, 1.0, 0.0, true, WHITE);
+        }
         // hoist sites
         for s in &self.sites {
-            if s.done {
+            if !self.site_active(s) {
                 continue;
             }
             let rope_y = s.y - (s.y - self.hoist_belly_y(s)) * s.lift;
@@ -2069,25 +3004,62 @@ impl Game {
                 }
             }
         }
+        // Mars scenery (not solid): domes, turning dishes, rocket gantries
+        for th in level.things.iter().filter(|t| matches!(t.ch, 'u' | 'y' | 'x')) {
+            let x = th.x();
+            if x < self.cam_x - 80.0 || x > self.cam_x + SCREEN_W + 80.0 {
+                continue;
+            }
+            let g = level.ground(x);
+            let (sheet, f) = match th.ch {
+                'u' => (&sp.dome, 0),
+                'y' => (&sp.dish, ((t * 1.5 + th.col as f32) as usize) % 4),
+                _ => (&sp.gantry, ((t * 2.0) as usize) % 2),
+            };
+            let h = sheet.size(1.0).y;
+            sheet.draw(0, f, x, g - h / 2.0 + 1.0, 1.0, 0.0, false, WHITE);
+        }
         // enemies
         for e in &self.enemies {
             if !e.dead {
                 self.draw_enemy(e, level, sp, ph);
             }
         }
-        if let Some(b) = &self.boss {
-            if !b.dead {
-                let flash = if b.hit_flash > 0.0 { Color::new(1.6, 1.6, 1.6, 1.0) } else { WHITE };
-                ph.boss.draw(0, b.x + ph.boss.w / 2.0, b.cy, 0.0, false, WHITE);
-                let core = if b.core_open() { 1 + ((t * 8.0) as usize % 2) } else { 0 };
-                ph.boss_core.draw(core, b.core_pos().x, b.core_pos().y, 0.0, false, flash);
-                for i in 0..2 {
-                    if b.pods[i] > 0 {
-                        let pp = b.pod_pos(i);
-                        ph.boss_pod.draw(if b.pod_fire[i] > 0.0 { 1 } else { 0 }, pp.x, pp.y, 0.0, false, flash);
-                    }
-                }
+        // clouds (the flight home over the mountain)
+        for th in level.things.iter().filter(|t| t.ch == '*') {
+            let x = th.x();
+            if x > self.cam_x - 120.0 && x < self.cam_x + SCREEN_W + 120.0 {
+                let c = &sp.clouds[1 + th.col % 3];
+                c.draw(0, 0, x, th.y() + (t * 0.5 + th.col as f32).sin() * 3.0, 2.0, 0.0, false, Color::new(1.0, 1.0, 1.0, 0.95));
             }
+        }
+        // teammates and walking pilots
+        for m in &self.mates {
+            let rot = if m.state == 2 || m.state == 0 { 0.03 * (m.anim * 2.0).sin() } else { 0.0 };
+            let frame = ((m.anim * 24.0) as usize) % 8;
+            if m.gear > 0.0 {
+                sp.gear.draw(0, ((m.gear * 4.0).round() as usize).min(4), m.x, m.y, self.cfg.scale, rot, m.face_left, WHITE);
+            }
+            if m.state == 1 {
+                // turning round: squash to nothing and back
+                let k = ((m.t / 0.5) * PI).cos().abs().max(0.05);
+                let sz = sp.mates[m.id].size(self.cfg.scale);
+                draw_texture_ex(
+                    &sp.mates[m.id].tex,
+                    m.x - sz.x * k / 2.0,
+                    m.y - sz.y / 2.0,
+                    WHITE,
+                    DrawTextureParams { dest_size: Some(vec2(sz.x * k, sz.y)), source: Some(Rect::new(frame as f32 * 400.0, 0.0, 400.0, 240.0)), flip_x: m.face_left, ..Default::default() },
+                );
+            } else {
+                sp.mates[m.id].draw(0, frame, m.x, m.y, self.cfg.scale, rot, m.face_left, WHITE);
+            }
+        }
+        for (p, v, id) in &self.mate_shots {
+            let c = if *id == 0 { Color::new(0.85, 0.5, 1.0, 1.0) } else { Color::new(0.5, 1.0, 0.55, 1.0) };
+            let d = v.normalize_or_zero() * 9.0;
+            draw_line(p.x - d.x, p.y - d.y, p.x, p.y, 3.0, Color::new(c.r, c.g, c.b, 0.45));
+            draw_line(p.x - d.x, p.y - d.y, p.x, p.y, 1.5, WHITE);
         }
         // pickups
         for pk in &self.pickups {
@@ -2116,6 +3088,14 @@ impl Game {
         for i in 0..2 {
             self.draw_player(i, level, sp);
         }
+        for w in &self.walkers {
+            if w.inside {
+                continue;
+            }
+            let f = if w.delay > 0.0 { 0 } else { ((w.t * 14.0) as usize) % 6 };
+            sp.pilot_walk.draw(w.who, f, w.x, w.y, 1.0, 0.0, false, WHITE);
+        }
+
         // player bullets
         for b in &self.bullets {
             sp.bullet[b.owner].draw(0, ((t * 30.0) as usize) % 2, b.x, b.y, 1.0, b.vy.atan2(b.vx), false, WHITE);
@@ -2177,17 +3157,29 @@ impl Game {
             // player laser beam
             if let Some(end) = p.laser_end {
                 let tip = p.local(GUN_TIP, self.cfg.scale);
-                let len = end.x - tip.x;
+                let len = (end - tip).length();
+                let dir = (end - tip).normalize_or_zero();
+                let rot = dir.y.atan2(dir.x);
                 let seg: f32 = 40.0;
-                let mut x = tip.x;
+                let mut d = 0.0;
                 let f = ((t * 30.0) as usize) % 4;
-                while x < tip.x + len {
-                    let w = seg.min(tip.x + len - x);
-                    sp.laser[p.id].draw_stretch(0, f, x, tip.y - 5.0, w, 10.0, 0.0, vec2(x, tip.y), WHITE);
-                    x += seg;
+                // about to overheat: the hot beam; level 2: green
+                let hot = p.laser_hold > self.cfg.laser_overheat - 0.5;
+                let (beam, head, gc) = if hot {
+                    (&sp.laser_hot, &sp.laser_head_hot, Color::new(1.0, 0.5, 0.2, 1.0))
+                } else if p.laser_green {
+                    (&sp.laser_green, &sp.laser_head_green, Color::new(0.3, 1.0, 0.4, 1.0))
+                } else {
+                    (&sp.laser[p.id], &sp.laser_head[p.id], pc[p.id])
+                };
+                while d < len {
+                    let w = seg.min(len - d);
+                    let q = tip + dir * d;
+                    beam.draw_stretch(0, f, q.x, q.y - 5.0, w, 10.0, rot, q, WHITE);
+                    d += seg;
                 }
-                sp.laser_head[p.id].draw(0, f % 3, end.x, end.y, 1.2, 0.0, false, WHITE);
-                g(end.x, end.y, 18.0, pc[p.id]);
+                head.draw(0, f % 3, end.x, end.y, 1.2, 0.0, false, WHITE);
+                g(end.x, end.y, 18.0, gc);
             }
             // thruster glow
             if p.alive {
@@ -2197,6 +3189,19 @@ impl Game {
         }
         // enemy lasers and telegraphs
         for &(a, b, alpha) in &self.lasers {
+            if alpha < 0.0 {
+                // the laser bank's beams
+                let f = ((t * 20.0) as usize) % 2;
+                let mut x = a.x;
+                while x < b.x {
+                    let w = 16.0f32.min(b.x - x);
+                    sp.bank_beam.draw_stretch(0, f, x, a.y - 5.0, w, 10.0, 0.0, vec2(x, a.y), WHITE);
+                    x += 16.0;
+                }
+                g(a.x, a.y, 14.0, Color::new(1.0, 0.3, 0.3, 0.8));
+                g(b.x, b.y, 16.0, Color::new(1.0, 0.4, 0.4, 0.8));
+                continue;
+            }
             let d = b - a;
             let len = d.length();
             let ang = d.y.atan2(d.x);
@@ -2222,11 +3227,20 @@ impl Game {
                 g(p.x + 8.0, p.y - 2.0, 80.0, c);
             }
         }
-        // boss core
-        if let Some(b) = &self.boss {
-            if !b.dead && b.core_open() {
-                let c = b.core_pos();
-                g(c.x, c.y, 34.0 + 4.0 * (t * 12.0).sin(), Color::new(1.0, 0.5, 0.2, 0.7));
+        // level 2 fighters: the nose glows before they fire
+        for e in &self.enemies {
+            if e.kind == Kind::Fighter && e.state == 11 && !e.dead {
+                let face = if e.ang.cos() < 0.0 { -1.0 } else { 1.0 };
+                let charge = (1.0 - e.cd / self.cfg.l2_fighter_warn).clamp(0.0, 1.0);
+                let step = ((charge * 4.0) as usize).min(3);
+                sp.fighter_glow.draw(0, step, e.x + face * 33.0, e.y, 1.0, 0.0, face > 0.0, WHITE);
+                g(e.x + face * 33.0, e.y, 8.0 + 10.0 * charge, Color::new(1.0, 0.35, 0.3, 0.6));
+            }
+        }
+        // the laser bank's core glows
+        for e in &self.enemies {
+            if e.kind == Kind::Bank && !e.dead {
+                g(e.x - 4.0, e.y, 30.0 + 4.0 * (t * 10.0).sin(), Color::new(1.0, 0.55, 0.2, 0.55));
             }
         }
         self.fx.draw_glow(glow);
@@ -2239,6 +3253,33 @@ impl Game {
                 let site = &self.sites[s];
                 let y = site.y - (site.y - belly.y) * site.lift - 16.0;
                 draw_line(belly.x, belly.y, site.x, y, 1.0, Color::new(0.85, 0.85, 0.95, 1.0));
+            }
+        }
+
+        // clouds in front of everything: ships inside them are hidden
+        for st in &self.storms {
+            if st.x < self.cam_x - 500.0 || st.x > self.cam_x + SCREEN_W + 500.0 {
+                continue;
+            }
+            if st.strike_t > 0.0 {
+                // the bolt hangs from the cloud's underside
+                sp.lightning[st.bolt].draw(0, 0, st.strike_x, st.y + 85.0 + 190.0, 2.0, 0.0, false, WHITE);
+            }
+            let k = ((st.x / TILE) as usize) % 2;
+            let flash = if st.strike_t > 0.15 { 1.0 } else { 0.9 };
+            sp.thunder[k].draw(0, 0, st.x, st.y + 30.0, 2.0, 0.0, false, Color::new(flash, flash, flash, 0.96));
+        }
+        for &(x0, x1, under) in &self.overcast {
+            if x1 < self.cam_x - 100.0 || x0 > self.cam_x + SCREEN_W + 100.0 {
+                continue;
+            }
+            // overlapping strips of the overcast art, stretched up to the top of the screen
+            let h = under + 22.0;
+            let mut x = x0 - 60.0;
+            while x < x1 + 60.0 {
+                let w = 1000.0f32.min(x1 + 120.0 - x).max(200.0);
+                sp.overcast.draw_stretch(0, 0, x, 0.0, w, h, 0.0, vec2(x, 0.0), Color::new(1.0, 1.0, 1.0, 0.97));
+                x += 860.0;
             }
         }
     }
@@ -2295,7 +3336,10 @@ impl Game {
             None => 0,
         };
         let frame = ((p.anim * 24.0) as usize) % 8;
-        let bob = if p.move_x.abs() < 0.1 { (p.anim * 3.0).sin() * 1.0 } else { 0.0 };
+        let bob = if p.move_x.abs() < 0.1 && p.gear <= 0.0 { (p.anim * 3.0).sin() * 1.0 } else { 0.0 };
+        if p.gear > 0.0 {
+            sp.gear.draw(0, ((p.gear * 4.0).round() as usize).min(4), p.x, p.y + bob, cfg.scale, rot, false, col);
+        }
         sp.kx2[i].draw(row, frame, p.x, p.y + bob, cfg.scale, rot, false, col);
         // lives digit on the hull
         let d = p.lives.clamp(0, 9) as f32;
@@ -2382,6 +3426,13 @@ impl Game {
                 }
             }
             Kind::Drone => sp.drone.draw(0, ((e.t * 20.0) as usize) % 4, e.x, e.y, 1.0, 0.0, e.flip, w),
+            Kind::Fighter if self.level_no >= 2 => {
+                // facing whichever way it's flying, tilted a little with its climb
+                let left = e.ang.cos() < 0.0;
+                let tilt = if left { e.ang - PI } else { e.ang };
+                let tilt = (tilt + PI).rem_euclid(2.0 * PI) - PI;
+                sp.fighter_l2.draw(0, anim4, e.x, e.y, 1.0, tilt.clamp(-0.25, 0.25), !left, w);
+            }
             Kind::Fighter => {
                 let rot = e.ang - PI;
                 sp.fighter.draw(if e.state == 1 { 1 } else { 0 }, anim4, e.x, e.y, 1.0, rot, false, w);
@@ -2391,6 +3442,28 @@ impl Game {
                 sp.whirler.draw(if e.flip { 1 } else { 0 }, f, e.x, e.y, 1.0, 0.0, false, w);
             }
             Kind::Balloon => sp.balloon.draw(0, anim4, e.x, e.y, 1.0, 0.0, false, w),
+            Kind::HotAir => {
+                // falling: the envelope is gone, so just the basket and a flame trail tumble down
+                let f = if e.state >= 9 { 1 } else { ((e.t * 4.0) as usize) % 4 };
+                let rot = if e.state >= 9 { 0.4 * e.ang.sin() } else { 0.04 * (e.t * 0.8).sin() };
+                let c = if e.state >= 9 { Color::new(0.55, 0.4, 0.35, 1.0) } else { w };
+                sp.hot_air.draw(e.var, f, e.x, e.y, 1.0, rot, false, c);
+            }
+            Kind::Blade => sp.blade.draw(e.flip as usize, ((e.t * 18.0) as usize + e.member) % 8, e.x, e.y, 1.0, 0.0, false, w),
+            Kind::Cone => sp.cone.draw(e.flip as usize, ((e.t * 14.0) as usize + e.member) % 8, e.x, e.y, 1.0, 0.0, false, w),
+            Kind::Panel => sp.panel.draw(e.flip as usize, ((e.t * 12.0) as usize + e.member * 2) % 8, e.x, e.y, 1.0, 0.0, false, w),
+            Kind::Bank => {
+                // drawn facing right (flipped): the core on the left is the weak spot
+                let hp = self.cfg.bank_hp;
+                let f = if self.bank_flash > 0.0 {
+                    4 + ((t * 20.0) as usize) % 2
+                } else if e.hits * 2 >= hp {
+                    6 + ((t * 6.0) as usize) % 2
+                } else {
+                    ((t * 8.0) as usize) % 4
+                };
+                sp.bank.draw(0, f, e.x + 29.0, e.y + 2.0, 1.0, 0.0, true, w);
+            }
             Kind::Chopper => {
                 let frame = ((e.t * 24.0) as usize) % 4;
                 ex.chopper.draw(0, frame, e.x, e.y, 1.0, 0.08 * (e.t * 2.0).sin(), false, w);
@@ -2398,17 +3471,74 @@ impl Game {
         }
     }
 
+    /// The radio panel: who is talking (in their colour) and two lines of text.
+    fn draw_radio(&self) {
+        let Some((msg, t)) = &self.radio else { return };
+        if *t < 0.0 {
+            return;
+        }
+        let col = match msg[0].as_str() {
+            "purple" => Color::new(0.8, 0.55, 1.0, 1.0),
+            "green" => Color::new(0.45, 1.0, 0.55, 1.0),
+            _ => Color::new(1.0, 0.9, 0.5, 1.0),
+        };
+        let slide = (t * 4.0).min(1.0) * ((5.0 - t) * 4.0).clamp(0.0, 1.0);
+        let (w, h) = (330.0, 52.0);
+        let x = SCREEN_W - w - 14.0;
+        let y = HUD_H + 8.0 - (1.0 - slide) * 70.0;
+        draw_rectangle(x, y, w, h, Color::new(0.03, 0.03, 0.08, 0.88));
+        draw_rectangle_lines(x, y, w, h, 2.0, col);
+        // a little speaker that pulses while they talk
+        let r = 5.0 + 2.0 * (t * 12.0).sin().abs();
+        draw_circle(x + 18.0, y + 26.0, r, col);
+        let who = format!("{} ONE", msg[0].to_uppercase());
+        crate::pixel::draw_text_px(&who, x + 34.0, y + 6.0, 1.0, col, None);
+        crate::pixel::draw_text_px(&msg[1], x + 34.0, y + 20.0, 1.0, WHITE, None);
+        crate::pixel::draw_text_px(&msg[2], x + 34.0, y + 32.0, 1.0, WHITE, None);
+    }
+
     pub fn draw_message(&self) {
+        self.draw_radio();
         if let Some((m, t)) = &self.message {
             if *t > 0.3 || ((t * 20.0) as i32) % 2 == 0 {
                 draw_text_px_centered(m, SCREEN_W / 2.0, 150.0, 3.0, Color::new(1.0, 0.95, 0.7, 1.0), Some(Color::new(0.1, 0.05, 0.2, 1.0)));
             }
         }
         match self.phase {
+            Phase::Landing(_) if self.code_t > 0.0 => {
+                let t = self.code_t;
+                let sh = Some(Color::new(0.1, 0.05, 0.2, 1.0));
+                draw_rectangle(SCREEN_W / 2.0 - 230.0, 100.0, 460.0, 200.0, Color::new(0.03, 0.02, 0.08, 0.82));
+                draw_rectangle_lines(SCREEN_W / 2.0 - 230.0, 100.0, 460.0, 200.0, 2.0, Color::new(1.0, 0.82, 0.3, 1.0));
+                draw_text_px_centered(&format!("LEVEL {} COMPLETE", self.level_no), SCREEN_W / 2.0, 116.0, 4.0, Color::new(1.0, 0.85, 0.3, 1.0), sh);
+                if t > 0.6 {
+                    for p in &self.players {
+                        if p.joined {
+                            let s = format!("{}UP  SCORE {:07}", p.id + 1, p.score);
+                            draw_text_px_centered(&s, SCREEN_W / 2.0, 160.0 + p.id as f32 * 20.0, 2.0, crate::hud::player_color(p.id), None);
+                        }
+                    }
+                }
+                let next = self.level_no + 1;
+                if t > 1.2 {
+                    if let Some(&(_, code)) = LEVEL_CODES.iter().find(|c| c.0 == next) {
+                        draw_text_px_centered(&format!("LEVEL {next} CODE"), SCREEN_W / 2.0, 214.0, 2.0, WHITE, sh);
+                        let blink = t < 3.0 && ((t * 6.0) as i32) % 2 == 1;
+                        if !blink {
+                            draw_text_px_centered(code, SCREEN_W / 2.0, 234.0, 6.0, Color::new(0.4, 1.0, 0.5, 1.0), sh);
+                        }
+                        draw_text_px_centered(&format!("PRESS FIRE FOR LEVEL {next}"), SCREEN_W / 2.0, 280.0, 1.0, Color::new(0.8, 0.85, 1.0, 1.0), None);
+                    } else {
+                        // no next level yet
+                        draw_text_px_centered(&format!("LEVEL {next} COMING SOON"), SCREEN_W / 2.0, 226.0, 3.0, WHITE, sh);
+                        draw_text_px_centered("PRESS FIRE", SCREEN_W / 2.0, 280.0, 1.0, Color::new(0.8, 0.85, 1.0, 1.0), None);
+                    }
+                }
+            }
             Phase::Clear(t) => {
-                draw_text_px_centered("BASE CORE DESTROYED", SCREEN_W / 2.0, 130.0, 4.0, Color::new(1.0, 0.85, 0.3, 1.0), Some(Color::new(0.2, 0.05, 0.1, 1.0)));
+                draw_text_px_centered("END OF LEVEL 2 PREVIEW", SCREEN_W / 2.0, 130.0, 4.0, Color::new(1.0, 0.85, 0.3, 1.0), Some(Color::new(0.2, 0.05, 0.1, 1.0)));
                 if t > 1.0 {
-                    draw_text_px_centered("LEVEL 1 CLEAR", SCREEN_W / 2.0, 180.0, 3.0, WHITE, Some(Color::new(0.1, 0.05, 0.2, 1.0)));
+                    draw_text_px_centered("MORE OF LEVEL 2 COMING SOON", SCREEN_W / 2.0, 180.0, 3.0, WHITE, Some(Color::new(0.1, 0.05, 0.2, 1.0)));
                 }
                 if t > 2.0 {
                     for p in &self.players {
@@ -2480,4 +3610,104 @@ fn fuel_variants(level: &Level) -> Vec<Option<usize>> {
             Some(if n % 3 == 0 { 2 } else { 0 })
         })
         .collect()
+}
+
+fn ease(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Where member k of a new-kind swarm is, in SCREEN px (add cam_x for the world),
+/// or None while it is still waiting to come on. The maths follows the art thread's
+/// patterns_preview.py.
+fn swarm_pos(s: &Swarm, k: usize) -> Option<Vec2> {
+    let t = s.ut;
+    if t < 0.0 {
+        return None;
+    }
+    match s.kind {
+        // star burst: bunch, star, spin, shrink, expand, exit across the top to the right
+        Kind::Blade => {
+            let ang = k as f32 / s.n.max(1) as f32 * 2.0 * PI;
+            let mut cx = 1000.0 - 380.0 * ease(t / 1.5);
+            let mut cy = s.cy;
+            let mut r = 6.0;
+            let mut spin = 0.0;
+            if t > 1.5 {
+                r = 6.0 + 104.0 * ease((t - 1.5) / 1.0);
+            }
+            if t > 2.5 {
+                spin = 3.2 * (t - 2.5);
+            }
+            if t > 4.0 {
+                r = 110.0 - 80.0 * ease((t - 4.0) / 0.8);
+            }
+            if t > 4.8 {
+                let u = ease((t - 4.8) / 0.9);
+                r = 30.0 + 110.0 * u;
+                cy = s.cy - 150.0 * u;
+            }
+            if t > 5.7 {
+                cx += 420.0 * (t - 5.7);
+                r = 140.0 - 60.0 * ease((t - 5.7) / 0.8);
+            }
+            let a = ang + spin;
+            Some(vec2(cx + r * a.cos(), cy + r * 0.8 * a.sin()))
+        }
+        // corkscrew snake: follow the leader, dive to the player's height, one loop, out left
+        Kind::Cone => {
+            let tt = t - k as f32 * 0.16;
+            if tt < 0.0 {
+                return None;
+            }
+            let (x, y) = if tt > 1.9 && tt < 3.5 {
+                let u = (tt - 1.9) / 1.6 * 2.0 * PI;
+                (1000.0 - 230.0 * 1.9 - 70.0 * u.sin(), s.cy + s.amp * (1.9f32 * 1.6).sin() - 70.0 * (1.0 - u.cos()))
+            } else if tt >= 3.5 {
+                (1000.0 - 230.0 * (tt - 1.6), s.cy + s.amp * ((tt - 1.6) * 1.6).sin())
+            } else {
+                (1000.0 - 230.0 * tt, s.cy + s.amp * (tt * 1.6).sin())
+            };
+            Some(vec2(x, y))
+        }
+        // pair weave: pairs fly figure-8s round centres drifting left, mirrored
+        _ => {
+            let (pair, side) = (k / 2, k % 2);
+            let tt = t - pair as f32 * 0.7;
+            if tt < 0.0 {
+                return None;
+            }
+            let pairs = s.n.div_ceil(2) as f32;
+            let cx = 1000.0 - 120.0 * tt;
+            let cy = s.cy - (pairs - 1.0) * 55.0 + pair as f32 * 110.0;
+            let sg = if side == 1 { 1.0 } else { -1.0 };
+            Some(vec2(cx + 55.0 * (1.7 * tt + sg).sin(), cy + sg * 38.0 * (3.4 * tt).sin()))
+        }
+    }
+}
+
+/// The overcast band: runs of columns with `▒`, each with the y of its underside.
+fn overcast_runs(level: &Level) -> Vec<(f32, f32, f32)> {
+    let mut bottom: Vec<Option<usize>> = vec![None; level.cols_n];
+    for t in level.things_of('▒') {
+        let b = &mut bottom[t.col];
+        *b = Some(b.map_or(t.row, |r| r.max(t.row)));
+    }
+    let mut runs: Vec<(f32, f32, f32)> = Vec::new();
+    let mut c = 0;
+    while c < level.cols_n {
+        if bottom[c].is_none() {
+            c += 1;
+            continue;
+        }
+        let start = c;
+        let mut low = 0;
+        while c < level.cols_n && bottom[c].is_some() {
+            low = low.max(bottom[c].unwrap());
+            c += 1;
+        }
+        // playfield row r sits below the HUD lane: its bottom edge is (r + 2) tiles down
+        runs.push((start as f32 * TILE, c as f32 * TILE, (low + 2) as f32 * TILE));
+    }
+    runs
 }
