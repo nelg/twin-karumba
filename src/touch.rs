@@ -3,7 +3,8 @@
 //! - One finger anywhere on the screen steers: the heli flies to a point a little
 //!   above the fingertip (like the mouse mode), so the finger doesn't hide it.
 //!   Lift the finger and the heli hovers.
-//! - FIRE is a see-through button at the bottom right, BOMB at the bottom left.
+//! - FIRE and BOMB are see-through buttons stacked on the right (FIRE lower, BOMB
+//!   above and a little in, along the thumb's arc), so the left hand steers.
 //! - The crane works by itself: hover over a pilot, crate or fuel tank for a moment.
 //! - A small pause button sits under the HUD on the right; the phone's Back button
 //!   pauses too.
@@ -49,7 +50,7 @@ impl Button {
 }
 
 pub const FIRE: Button = Button { c: Vec2::new(SCREEN_W - 80.0, SCREEN_H - 80.0), r: 56.0 };
-pub const BOMB: Button = Button { c: Vec2::new(80.0, SCREEN_H - 80.0), r: 56.0 };
+pub const BOMB: Button = Button { c: Vec2::new(SCREEN_W - 122.0, SCREEN_H - 208.0), r: 46.0 };
 pub const PAUSE: Button = Button { c: Vec2::new(SCREEN_W - 26.0, HUD_H + 26.0), r: 15.0 };
 
 struct Finger {
@@ -88,9 +89,9 @@ impl Touch {
         let android = cfg!(target_os = "android");
         let enabled = android || std::env::var("TK_TOUCH").is_ok();
         let mode = match std::env::var("TK_FIRE_MODE").as_deref() {
-            Ok("hold") => FireMode::Hold,
+            Ok("auto") => FireMode::Auto,
             Ok("sticky") => FireMode::Sticky,
-            _ => FireMode::Auto,
+            _ => FireMode::Hold,
         };
         Touch {
             enabled,

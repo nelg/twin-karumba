@@ -926,8 +926,8 @@ fn key_box(x: f32, y: f32, title: &str, rows: &[(&str, &str)], col: Color, t: f3
 fn draw_touch_help(t: f32, mode: touch::FireMode) {
     let fire_help = match mode {
         touch::FireMode::Auto => "GUNS FIRE BY THEMSELVES. TAP FIRE: AUTO ON/OFF",
-        touch::FireMode::Hold => "HOLD FIRE (RIGHT) TO SHOOT, BOMB IS LEFT",
-        touch::FireMode::Sticky => "TAP FIRE (RIGHT) TO START/STOP, BOMB IS LEFT",
+        touch::FireMode::Hold => "RIGHT THUMB: HOLD FIRE TO SHOOT, BOMB ABOVE IT",
+        touch::FireMode::Sticky => "RIGHT THUMB: TAP FIRE TO START/STOP, BOMB ABOVE",
     };
     let cx = SCREEN_W / 2.0;
     let shadow = Some(Color::new(0.05, 0.03, 0.12, 1.0));

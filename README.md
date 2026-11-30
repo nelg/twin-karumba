@@ -39,7 +39,7 @@ The first build downloads and compiles the dependencies, which takes about a min
 | 2 players: P2 | Arrows | Right Ctrl, Enter or K | Right Shift or L | / or Right Alt |
 | Mouse (M toggles) | Heli chases the cursor | Left button | Right button | Middle button |
 
-**Touch (Android):** drag a finger anywhere to fly: the heli flies to a point just above your fingertip, so the finger doesn't hide it, and hovers when you let go. FIRE is the see-through button at the bottom right, BOMB at the bottom left. The guns fire by themselves while you steer and something is on screen ahead (each bullet burns fuel); tap FIRE to switch auto-fire off and on, and hold FIRE to fire anyway. The crane is automatic: hover in range for a quarter of a second. The phone's Back button or the pause button under the HUD pauses (Back again: title). It's 1 player until a keyboard or game controller is used; a controller plays as P2's keys (stick or D-pad, A/R1 fire, B/L1 bomb, X/Y crane, Start pause), so in 1-player mode it flies P1.
+**Touch (Android):** drag a finger anywhere to fly: the heli flies to a point just above your fingertip, so the finger doesn't hide it, and hovers when you let go. FIRE and BOMB are see-through buttons stacked on the right (FIRE at the bottom, BOMB above it), so the left hand steers and the right thumb shoots. Hold FIRE to fire. (`TK_FIRE_MODE=auto` tries auto-fire instead: the guns fire by themselves while steering when something is on screen ahead, and a tap on FIRE switches it off and on.) The crane is automatic: hover in range for a quarter of a second. The phone's Back button or the pause button under the HUD pauses (Back again: title). It's 1 player until a keyboard or game controller is used; a controller plays as P2's keys (stick or D-pad, A/R1 fire, B/L1 bomb, X/Y crane, Start pause), so in 1-player mode it flies P1.
 
 Hold fire for the cannon and hold bomb to keep dropping torpedoes as they reload. P2 can drop in any time by pressing their fire key.
 
@@ -136,6 +136,6 @@ Comments marked "Rust note" explain the Rust-specific parts.
 | `TK_TOUCH=1` | touch controls on a desktop (left mouse button = finger) |
 | `TK_TOUCH_FINGER=300,330` | with `TK_TOUCH`: hold a finger down there (art px) |
 | `TK_TOUCH_TAPS=1:500,230;2:403,358` | with `TK_TOUCH`: tap there at those times |
-| `TK_FIRE_MODE=hold` or `sticky` | touch fire: hold FIRE only, or tap FIRE to start/stop (default auto) |
+| `TK_FIRE_MODE=auto` or `sticky` | touch fire: auto-fire while steering, or tap FIRE to start/stop (default: hold FIRE) |
 | `TK_RENDER_XM=song.xm:out.raw:30` | render 30 s of a song to raw 16-bit stereo and quit |
 | `TK_RENDER_MUTE=6,7,8,9` | with `TK_RENDER_XM`: silence those channels (6-9 are Karumba Beach's extra in-game leads) |
