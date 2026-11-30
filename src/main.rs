@@ -22,6 +22,7 @@ mod hud;
 mod level;
 mod music;
 mod pixel;
+mod platform;
 mod terrain;
 mod tuning;
 mod xm;
@@ -41,8 +42,9 @@ fn conf() -> Conf {
         window_height: 720,
         window_resizable: true,
         high_dpi: false,
-        // opens full screen unless TK_WINDOWED is set (F11 toggles)
-        fullscreen: std::env::var("TK_WINDOWED").is_err(),
+        // opens full screen unless TK_WINDOWED is set (F11 toggles); in the browser
+        // the game fills the page and full screen is the browser's own (F11)
+        fullscreen: !platform::WEB && std::env::var("TK_WINDOWED").is_err(),
         ..Default::default()
     }
 }
@@ -109,6 +111,12 @@ enum Screen {
     Play { game: Game, paused: bool },
 }
 
+/// Is this Ctrl key held as a fire key? Never in the browser: Ctrl with a move key
+/// is a browser shortcut there (Ctrl+W closes the tab), so Ctrl doesn't fire.
+fn ctrl_down(key: KeyCode) -> bool {
+    !platform::WEB && is_key_down(key)
+}
+
 /// Keyboard and mouse mapping. In 1-player mode every scheme flies P1.
 fn read_inputs(two: bool, mouse_mode: bool, mouse_pos: Vec2) -> [Input; 2] {
     let axis = |neg: &[KeyCode], pos: &[KeyCode]| {
@@ -130,7 +138,7 @@ fn read_inputs(two: bool, mouse_mode: bool, mouse_pos: Vec2) -> [Input; 2] {
     let p2 = Input {
         mx: axis(&[KeyCode::Left], &[KeyCode::Right]),
         my: axis(&[KeyCode::Up], &[KeyCode::Down]),
-        fire: any(&[KeyCode::RightControl, KeyCode::Enter, KeyCode::K, KeyCode::KpEnter]),
+        fire: any(&[KeyCode::Enter, KeyCode::K, KeyCode::KpEnter]) || ctrl_down(KeyCode::RightControl),
         bomb: any(&[KeyCode::RightShift, KeyCode::L, KeyCode::Kp0]),
         crane: is_key_pressed(KeyCode::Slash) || is_key_pressed(KeyCode::RightAlt) || is_key_pressed(KeyCode::KpDecimal),
         mouse: None,
@@ -138,7 +146,7 @@ fn read_inputs(two: bool, mouse_mode: bool, mouse_pos: Vec2) -> [Input; 2] {
     if !two {
         p1.mx = (p1.mx + p2.mx).clamp(-1.0, 1.0);
         p1.my = (p1.my + p2.my).clamp(-1.0, 1.0);
-        p1.fire |= p2.fire || is_key_down(KeyCode::Z) || is_key_down(KeyCode::LeftControl);
+        p1.fire |= p2.fire || is_key_down(KeyCode::Z) || ctrl_down(KeyCode::LeftControl);
         p1.bomb |= p2.bomb || is_key_down(KeyCode::X) || is_key_down(KeyCode::C);
         p1.crane |= p2.crane || is_key_pressed(KeyCode::H);
     }
@@ -174,16 +182,6 @@ fn autopilot(g: &Game, level: &Level) -> Input {
     let my = ((target - p.y) / 30.0).clamp(-1.0, 1.0);
     let mx = ((g.cam_x + 330.0 - p.x) / 60.0).clamp(-1.0, 1.0);
     Input { mx, my, fire: true, bomb: (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None }
-}
-
-fn hiscore_path() -> std::path::PathBuf {
-    // a single-file build keeps the high score next to the executable
-    if assets::embedded() {
-        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
-            return dir.join("hiscore.txt");
-        }
-    }
-    assets::asset_dir().join("..").join("hiscore.txt")
 }
 
 #[macroquad::main(conf)]
@@ -235,7 +233,7 @@ async fn main() {
         &tuning.s("music.level2_song", "fifth-rotor"),
     );
     music.title(&sfx.audio);
-    let mut music_on = std::env::var("TK_MUTE").is_err();
+    let mut music_on = platform::option("TK_MUTE").is_none();
     sfx.audio.set_master(if music_on { 1.0 } else { 0.0 });
 
     let add = load_material(
@@ -258,35 +256,37 @@ async fn main() {
     let rt = render_target(1920, 1080);
     rt.texture.set_filter(FilterMode::Nearest);
 
-    let mut hiscore: i32 = std::fs::read_to_string(hiscore_path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(10000);
+    let mut hiscore: i32 = platform::load_hiscore().unwrap_or(10000);
     let mut screen = Screen::Title { sel: 0, t: 0.0 };
     // CRT mode is on by default; TK_CRT=0 starts without it (V or F2 toggles)
-    let mut crt_on = std::env::var("TK_CRT").map_or(true, |v| v != "0");
-    let mut full = std::env::var("TK_WINDOWED").is_err();
+    let mut crt_on = platform::option("TK_CRT").is_none_or(|v| v != "0");
+    let mut full = !platform::WEB && std::env::var("TK_WINDOWED").is_err();
     let mut mouse_mode = false;
     let mut title_cam = 0.0f32;
     let mut rotor: Option<u64> = None;
 
     // test hooks: TK_AUTOPILOT, TK_SHOTS="t:path,t:path", TK_QUIT=seconds, TK_PLAY=1|2
-    let autopilot_on = std::env::var("TK_AUTOPILOT").is_ok();
+    let autopilot_on = platform::option("TK_AUTOPILOT").is_some();
     let mut shots: Vec<(f32, String)> = std::env::var("TK_SHOTS")
         .unwrap_or_default()
         .split(',')
         .filter_map(|s| s.split_once(':').and_then(|(t, p)| t.parse().ok().map(|t| (t, p.to_string()))))
         .collect();
     let quit_at: Option<f32> = std::env::var("TK_QUIT").ok().and_then(|s| s.parse().ok());
-    if let Ok(n) = std::env::var("TK_PLAY") {
+    if let Some(n) = platform::option("TK_PLAY") {
         screen = Screen::Play { game: Game::new(cfg.clone(), &level, n == "2", hiscore), paused: false };
     }
     let fixed_dt = std::env::var("TK_FIXED_DT").is_ok();
     let mut clock = 0.0f32;
+    platform::ready();
 
     loop {
         let dt = if fixed_dt { 1.0 / 60.0 } else { get_frame_time().min(1.0 / 30.0) };
         clock += dt;
 
         // ---------- global keys ----------
-        if is_key_pressed(KeyCode::F11) || (is_key_pressed(KeyCode::Enter) && is_key_down(KeyCode::LeftAlt)) {
+        // (in the browser F11 is the browser's own full screen, and the page handles Alt+Enter)
+        if !platform::WEB && (is_key_pressed(KeyCode::F11) || (is_key_pressed(KeyCode::Enter) && is_key_down(KeyCode::LeftAlt))) {
             full = !full;
             set_fullscreen(full);
         }
@@ -326,15 +326,17 @@ async fn main() {
                 if is_key_pressed(KeyCode::Key2) {
                     *sel = 1;
                 }
-                let start = [KeyCode::Space, KeyCode::Enter, KeyCode::Z, KeyCode::F, KeyCode::Key1, KeyCode::Key2, KeyCode::KpEnter, KeyCode::RightControl]
+                let start = [KeyCode::Space, KeyCode::Enter, KeyCode::Z, KeyCode::F, KeyCode::Key1, KeyCode::Key2, KeyCode::KpEnter]
                     .iter()
                     .any(|&k| is_key_pressed(k))
+                    || (!platform::WEB && is_key_pressed(KeyCode::RightControl))
                     || is_mouse_button_pressed(MouseButton::Left);
                 if start && *t > 0.4 {
                     sfx.play("checkpoint", 0.7);
                     next = Some(Screen::Play { game: Game::new(cfg.clone(), &level, *sel == 1, hiscore), paused: false });
                 }
-                if is_key_pressed(KeyCode::Escape) {
+                // Esc quits from the title (a browser tab has nothing to quit to)
+                if !platform::WEB && is_key_pressed(KeyCode::Escape) {
                     break;
                 }
             }
@@ -367,7 +369,8 @@ async fn main() {
                     }
                     // P2 drops in by pressing their fire key
                     if !game.players[1].joined
-                        && [KeyCode::RightControl, KeyCode::Enter, KeyCode::K, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k))
+                        && ([KeyCode::Enter, KeyCode::K, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k))
+                            || (!platform::WEB && is_key_pressed(KeyCode::RightControl)))
                     {
                         game.join_p2(&level);
                     }
@@ -384,7 +387,7 @@ async fn main() {
         }
         if let Some(n) = next {
             if matches!(n, Screen::Title { .. }) {
-                let _ = std::fs::write(hiscore_path(), hiscore.to_string());
+                platform::save_hiscore(hiscore);
                 music.title(&sfx.audio);
             }
             screen = n;
@@ -402,6 +405,7 @@ async fn main() {
             }
         }
         sfx.end_frame();
+        sfx.audio.pump();
 
         // ---------- draw into the 1920x1080 target, in art px ----------
         let cam_x = match &screen {
@@ -483,7 +487,7 @@ async fn main() {
         }
         next_frame().await;
     }
-    let _ = std::fs::write(hiscore_path(), hiscore.to_string());
+    platform::save_hiscore(hiscore);
 }
 
 /// The title logo picture plus a white copy for the light sweep.
@@ -523,10 +527,12 @@ fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse
     if ((t * 2.0) as i32) % 2 == 0 {
         draw_text_px_centered("PRESS FIRE", cx, 266.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
     }
+    // in the browser Ctrl isn't a fire key and there's nothing to quit to
+    let (p2_fire, quit) = if platform::WEB { ("ENTER", "") } else { ("RCTRL", "   ESC QUIT") };
     let hint = [
         "1P  ARROWS OR WASD  FIRE Z SPACE  BOMB X SHIFT  (HOLD BOTH)",
-        "2P  P1 WASD SPACE LSHIFT   P2 ARROWS RCTRL RSHIFT   P2 CAN JOIN ANY TIME",
-        &format!("M MOUSE {}   V CRT {}   N SOUND   P PAUSE   F11 FULL SCREEN   ESC QUIT", if mouse_mode { "ON" } else { "OFF" }, if crt_on { "ON" } else { "OFF" }),
+        &format!("2P  P1 WASD SPACE LSHIFT   P2 ARROWS {p2_fire} RSHIFT   P2 CAN JOIN ANY TIME"),
+        &format!("M MOUSE {}   V CRT {}   N SOUND   P PAUSE   F11 FULL SCREEN{quit}", if mouse_mode { "ON" } else { "OFF" }, if crt_on { "ON" } else { "OFF" }),
     ];
     for (i, h) in hint.iter().enumerate() {
         draw_text_px_centered(h, cx, 486.0 + i as f32 * 12.0, 1.0, Color::new(0.8, 0.85, 1.0, 1.0), Some(Color::new(0.02, 0.02, 0.06, 1.0)));

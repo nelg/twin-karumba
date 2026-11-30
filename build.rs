@@ -1,6 +1,7 @@
 //! Build script. With `--features embed`, it lists every file in assets/ so the game can
 //! carry them inside the executable (see `assets::try_read`). Without it, the list is
-//! empty and the game reads the assets folder as usual.
+//! empty and the game reads the assets folder as usual. The browser build (wasm32) has
+//! no folder to read, so it always packs them in.
 
 use std::path::Path;
 
@@ -21,7 +22,8 @@ fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let mut files = Vec::new();
-    if std::env::var("CARGO_FEATURE_EMBED").is_ok() {
+    let web = std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
+    if web || std::env::var("CARGO_FEATURE_EMBED").is_ok() {
         println!("cargo:rerun-if-changed=assets");
         walk(Path::new("assets"), Path::new("assets"), &mut files);
     }

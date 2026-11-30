@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Twin Karumba</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+    html, body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+    }
+    /* the game fills the page and letterboxes itself to 16:9 */
+    canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        outline: none;
+        background: #000;
+    }
+    #loading {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #ffd24d;
+        font: 16px/1.5 ui-monospace, Menlo, Consolas, monospace;
+        letter-spacing: 0.2em;
+        text-align: center;
+        pointer-events: none;
+    }
+</style>
+</head>
+<body>
+<canvas id="glcanvas" tabindex="1"></canvas>
+<div id="loading">LOADING TWIN KARUMBA</div>
+<script>
+    // macroquad's loader assigns this name without declaring it, which is an error
+    // in strict mode: declaring it here keeps the console clean
+    var register_plugin;
+</script>
+<script src="mq_js_bundle.js"></script>
+<script src="twin-karumba.js"></script>
+<script>
+    if (typeof WebAssembly != "object" || !document.createElement("canvas").getContext("webgl")) {
+        document.querySelector("#loading").textContent = "THIS BROWSER CAN'T RUN THE GAME (IT NEEDS WEBASSEMBLY AND WEBGL)";
+    } else {
+        load("twin-karumba.wasm");
+    }
+</script>
+</body>
+</html>

@@ -518,14 +518,14 @@ impl Game {
         g.players[0].joined = true;
         g.players[1].joined = two_players;
         // Optional debug start column (TK_START_SECTION=1..5) for testing.
-        if let Ok(s) = std::env::var("TK_START_SECTION") {
+        if let Some(s) = crate::platform::option("TK_START_SECTION") {
             if let Ok(n) = s.parse::<usize>() {
                 g.checkpoint = n.saturating_sub(1).min(g.sections.len() - 1);
             }
         }
-        g.god = std::env::var("TK_GOD").is_ok();
+        g.god = crate::platform::option("TK_GOD").is_some();
         g.restart_at_checkpoint(level);
-        g.players[0].laser = std::env::var("TK_LASER").is_ok(); // test: start with the laser
+        g.players[0].laser = crate::platform::option("TK_LASER").is_some(); // test: start with the laser
         g
     }
 

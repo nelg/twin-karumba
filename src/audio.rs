@@ -6,6 +6,9 @@
 //!   or ALSA directly if no Pulse/PipeWire server is running. Both libraries are
 //!   opened at run time (`libloading`), so the game still starts, silently, without them.
 //! - Windows and macOS: the `cpal` crate (WASAPI / CoreAudio).
+//! - Browser (WebAssembly): Web Audio. There are no threads there, so instead of a
+//!   background thread the game calls `Audio::pump` once per frame, which mixes
+//!   enough chunks to stay a little ahead of the speakers.
 //!
 //! Rust note: the mixer state lives in an `Arc<Mutex<..>>`. `Arc` is a shared,
 //! reference-counted pointer that can cross threads; `Mutex` makes sure only one
@@ -55,6 +58,22 @@ struct State {
 pub struct Audio {
     state: Arc<Mutex<State>>,
     pub backend: &'static str,
+    /// Browser build: the mixing buffers that the audio thread owns elsewhere.
+    #[cfg(target_arch = "wasm32")]
+    bufs: Mutex<Bufs>,
+}
+
+/// Working buffers for one chunk: the mix, the song and the song that's fading out.
+struct Bufs {
+    mix: Vec<f32>,
+    song: Vec<f32>,
+    old: Vec<f32>,
+}
+
+impl Bufs {
+    fn new() -> Bufs {
+        Bufs { mix: vec![0f32; CHUNK * 2], song: vec![0f32; CHUNK * 2], old: vec![0f32; CHUNK * 2] }
+    }
 }
 
 impl Audio {
@@ -67,16 +86,43 @@ impl Audio {
             master: 1.0,
             next_id: 1,
         }));
-        let backend = match Output::open() {
-            Some(out) => {
-                let name = out.name();
-                let st = state.clone();
-                std::thread::spawn(move || mix_thread(st, out));
-                name
-            }
-            None => "none",
-        };
-        Audio { state, backend }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let backend = match Output::open() {
+                Some(out) => {
+                    let name = out.name();
+                    let st = state.clone();
+                    std::thread::spawn(move || mix_thread(st, out));
+                    name
+                }
+                None => "none",
+            };
+            Audio { state, backend }
+        }
+        #[cfg(target_arch = "wasm32")]
+        Audio { state, backend: "webaudio", bufs: Mutex::new(Bufs::new()) }
+    }
+
+    /// Call once per frame. On the desktop the audio thread does the mixing, so this
+    /// does nothing. In the browser it mixes chunks until about 0.1 s is queued.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pump(&self) {}
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn pump(&self) {
+        use crate::platform::js;
+        const AHEAD: f32 = 0.1; // seconds to keep queued: covers a few slow frames
+        let mut bufs = self.bufs.lock().unwrap();
+        // while the page hasn't been allowed to play sound yet (the browser wants a
+        // key press or click first) the queue reads as full, so nothing is mixed
+        let mut queued = unsafe { js::tk_audio_queued() };
+        let mut chunks = 0;
+        while queued < AHEAD && chunks < 8 {
+            mix_chunk(&mut self.state.lock().unwrap(), &mut bufs);
+            unsafe { js::tk_audio_push(bufs.mix.as_ptr(), bufs.mix.len()) };
+            queued += CHUNK as f32 / RATE as f32;
+            chunks += 1;
+        }
     }
 
     /// Loads a 16-bit PCM WAV (mono or stereo, 44.1 kHz). Returns its clip number.
@@ -185,62 +231,66 @@ fn parse_wav(b: &[u8]) -> Option<Clip> {
     None
 }
 
+/// Mixes the next chunk into `b.mix`: sound effects plus music, soft-clipped to -1..1.
+fn mix_chunk(s: &mut State, b: &mut Bufs) {
+    let Bufs { mix, song: song_buf, old: old_buf } = b;
+    mix.iter_mut().for_each(|x| *x = 0.0);
+    for v in s.voices.iter_mut() {
+        let clip = &s.clips[v.clip].data;
+        for k in 0..CHUNK {
+            if v.pos + 1 >= clip.len() {
+                if v.looped {
+                    v.pos = 0;
+                } else {
+                    break;
+                }
+            }
+            mix[k * 2] += clip[v.pos] * v.vol;
+            mix[k * 2 + 1] += clip[v.pos + 1] * v.vol;
+            v.pos += 2;
+        }
+    }
+    s.voices.retain(|v| v.looped || v.pos + 1 < s.clips[v.clip].data.len());
+    let m = &mut s.music;
+    if m.playing {
+        song_buf.iter_mut().for_each(|x| *x = 0.0);
+        if let Some((_, p)) = m.cur.as_mut() {
+            p.mix(song_buf);
+        }
+        if let Some((p, v)) = m.old.as_mut() {
+            // the old song fades out over about a second, in a second buffer
+            old_buf.iter_mut().for_each(|x| *x = 0.0);
+            p.mix(old_buf);
+            for (k, x) in old_buf.chunks_exact(2).enumerate() {
+                let g = (*v - k as f32 / (RATE as f32 * 0.9)).max(0.0);
+                song_buf[k * 2] += x[0] * g;
+                song_buf[k * 2 + 1] += x[1] * g;
+            }
+            *v -= CHUNK as f32 / (RATE as f32 * 0.9);
+            if *v <= 0.0 {
+                m.old = None;
+            }
+        }
+        for (o, x) in mix.iter_mut().zip(song_buf.iter()) {
+            *o += x * m.vol;
+        }
+    }
+    let master = s.master;
+    for x in mix.iter_mut() {
+        // soft clip so many explosions at once don't crackle
+        *x = (*x * master).tanh() * (32000.0 / 32768.0);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn mix_thread(state: Arc<Mutex<State>>, mut out: Output) {
-    let mut mix = vec![0f32; CHUNK * 2];
+    let mut bufs = Bufs::new();
     let mut pcm = vec![0i16; CHUNK * 2];
-    let mut song_buf = vec![0f32; CHUNK * 2];
-    let mut old_buf = vec![0f32; CHUNK * 2];
     loop {
-        mix.iter_mut().for_each(|x| *x = 0.0);
-        {
-            let mut guard = state.lock().unwrap();
-            let s = &mut *guard; // reborrow so we can use two fields at once
-            for v in s.voices.iter_mut() {
-                let clip = &s.clips[v.clip].data;
-                for k in 0..CHUNK {
-                    if v.pos + 1 >= clip.len() {
-                        if v.looped {
-                            v.pos = 0;
-                        } else {
-                            break;
-                        }
-                    }
-                    mix[k * 2] += clip[v.pos] * v.vol;
-                    mix[k * 2 + 1] += clip[v.pos + 1] * v.vol;
-                    v.pos += 2;
-                }
-            }
-            s.voices.retain(|v| v.looped || v.pos + 1 < s.clips[v.clip].data.len());
-            let m = &mut s.music;
-            if m.playing {
-                song_buf.iter_mut().for_each(|x| *x = 0.0);
-                if let Some((_, p)) = m.cur.as_mut() {
-                    p.mix(&mut song_buf);
-                }
-                if let Some((p, v)) = m.old.as_mut() {
-                    // the old song fades out over about a second, in a second buffer
-                    old_buf.iter_mut().for_each(|x| *x = 0.0);
-                    p.mix(&mut old_buf);
-                    for (k, x) in old_buf.chunks_exact(2).enumerate() {
-                        let g = (*v - k as f32 / (RATE as f32 * 0.9)).max(0.0);
-                        song_buf[k * 2] += x[0] * g;
-                        song_buf[k * 2 + 1] += x[1] * g;
-                    }
-                    *v -= CHUNK as f32 / (RATE as f32 * 0.9);
-                    if *v <= 0.0 {
-                        m.old = None;
-                    }
-                }
-                for (o, x) in mix.iter_mut().zip(song_buf.iter()) {
-                    *o += x * m.vol;
-                }
-            }
-            let master = s.master;
-            for (o, x) in pcm.iter_mut().zip(mix.iter()) {
-                // soft clip so many explosions at once don't crackle
-                let y = (x * master).tanh();
-                *o = (y * 32000.0) as i16;
-            }
+        // the lock is only held while mixing, not while the chunk is written
+        mix_chunk(&mut state.lock().unwrap(), &mut bufs);
+        for (o, x) in pcm.iter_mut().zip(bufs.mix.iter()) {
+            *o = (x * 32768.0) as i16;
         }
         if !out.write(&pcm) {
             return;
@@ -250,9 +300,9 @@ fn mix_thread(state: Arc<Mutex<State>>, mut out: Output) {
 
 // ---------------------------------------------------------------- outputs
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
 mod native;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
 use native::Output;
 
 #[cfg(target_os = "linux")]

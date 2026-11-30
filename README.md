@@ -27,6 +27,24 @@ The first build downloads and compiles the dependencies, which takes about a min
 
 **Single-file build** (for packaging): `cargo build --release --features embed` packs everything in `assets/` into the executable (about 5.4 MB instead of 1.9 MB), so `target/release/twin-karumba-rs` runs on its own with no `assets/` folder. The high score is then saved next to the executable. Without the flag the game reads the `assets/` folder as usual, which is handier while editing art, levels or tuning.json. `build.rs` does the packing; no extra libraries are needed.
 
+## Play it in a browser
+
+The same game also builds to WebAssembly and runs in a web page (WebGL and Web Audio), with nothing to install:
+
+```sh
+rustup target add wasm32-unknown-unknown   # one-off
+web/build.sh
+python3 -m http.server -d dist/web 8000    # then open http://localhost:8000
+```
+
+`web/build.sh` puts four files in `dist/web/`: the page, the game (`twin-karumba.wasm`, about 4.7 MB with `assets/` packed inside), macroquad's loader, and `web/twin-karumba.js`, which gives the game what a browser doesn't have built in. Any static web server can host the folder. What's different from the desktop game:
+
+- **Sound** starts on your first key press or click, because browsers don't let a page make sound before that. The game still mixes everything itself, once per frame instead of in a background thread, and hands the result to Web Audio.
+- **Ctrl isn't a fire key**, because Ctrl with a move key is a browser shortcut (Ctrl+W closes the tab). In 1 player fire with Z, Space or F; P2 fires with Enter or K.
+- **Full screen** is the browser's own (F11), or Alt+Enter. **Esc** on the title does nothing, as there's nothing to quit to.
+- **The high score** is kept in the browser's local storage.
+- **Test switches** go in the page address instead of the environment: `TK_PLAY=1 TK_START_SECTION=4 TK_GOD=1` becomes `?play=1&start_section=4&god=1`. The ones that write files or quit (`TK_SHOTS`, `TK_QUIT`, `TK_RENDER_XM`) are desktop only.
+
 ## Controls
 
 | | Move | Fire | Bomb | Crane |
@@ -65,7 +83,7 @@ The title logo is the chrome style; set `title.logo` to `sunset` in tuning.json 
   - Pickups are per player in their colour: S, F, 1UP and L.
   - Hover low over a stranded pilot (@), a supply cache (+) or a crane fuel tank (fuel C) and press the crane key to run a short hoist. "CRANE" blinks over the item when you're close enough. The scroll stops, and the crew door or cargo door frame plays. Each rescued pilot is +1 life, and a cache fills fuel and shield.
 - **Art variants:** fuel A is shot for fuel, fuel B sits on airstrip metal, and fuel C is lifted with the crane. Radar B appears where enemies are dense. Ceiling turrets (3 kinds), mines (2), rocks (3) and pilots (2) are picked at random. Turret barrels swing to track you.
-- **Sound output:** our own mixer. On Linux it sends sound to PulseAudio, so it works with PipeWire's Pulse layer, and falls back to ALSA if there's no Pulse server (`TK_AUDIO=alsa` forces ALSA). On Windows and macOS it plays through `cpal` (WASAPI / CoreAudio). The game prints which one it uses at start.
+- **Sound output:** our own mixer. On Linux it sends sound to PulseAudio, so it works with PipeWire's Pulse layer, and falls back to ALSA if there's no Pulse server (`TK_AUDIO=alsa` forces ALSA). On Windows and macOS it plays through `cpal` (WASAPI / CoreAudio), and in a browser through Web Audio. The game prints which one it uses at start.
 - **Look and sound:** additive glow, layered explosions with sparks, smoke and debris, and screen shake. HUD bar, title screen and the 27 sound effects.
 - **Music:** the .xm songs play live through our own small XM player (`src/xm.rs`, no extra library), so the music follows the game (`src/music.rs`):
   - Each section starts its own part of Karumba Beach. Flying into the next section changes at the end of the current pattern, so it stays in time.
@@ -109,10 +127,14 @@ Every number comes from `assets/tuning.json`, so you can edit it without recompi
 | `pixel.rs` | placeholder sprites painted in code, glow texture, the 5x5 HUD font |
 | `assets.rs` | file loading, sprite sheets, sound effects |
 | `tuning.rs` | tuning.json to a typed `Cfg` struct |
+| `platform.rs` | what differs in the browser build: test switches, high score, the page's functions |
+| `web/` (project root) | the browser build: page, `twin-karumba.js` (sound, high score, input fixes) and `build.sh` |
 
 Comments marked "Rust note" explain the Rust-specific parts.
 
 ## Test switches (environment variables)
+
+In the browser build these go in the page address, e.g. `?play=1&god=1` (see *Play it in a browser*).
 
 | Variable | Effect |
 | --- | --- |
