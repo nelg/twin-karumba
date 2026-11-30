@@ -1,7 +1,8 @@
 name: build
 
 # Builds the single-file game (assets packed in with `--features embed`) for
-# Windows, macOS (one universal file for Apple Silicon and Intel) and Linux.
+# Windows, macOS (one universal file for Apple Silicon and Intel) and Linux, plus
+# the Android APK.
 # Every push and pull request keeps the builds as workflow artifacts.
 #
 # Releases: push the commit to the `release` branch (git push origin main:release)
@@ -106,9 +107,43 @@ jobs:
           name: twin-karumba-${{ matrix.name }}
           path: dist/twin-karumba-${{ matrix.name }}.*
 
-  # one release, made after all three builds, so the jobs don't race to create it
+  # Android APK (android/build-apk.sh). Signed with the release key when the
+  # ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASS secrets are set, else a throwaway test key.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build APK
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
+          fi
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          android/build-apk.sh
+          mkdir -p dist
+          cp target/android-apk/twin-karumba.apk dist/twin-karumba-android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twin-karumba-android
+          path: dist/twin-karumba-android.apk
+
+  # one release, made after all the builds, so the jobs don't race to create it
   release:
-    needs: build
+    needs: [build, android]
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/release'
     runs-on: ubuntu-latest
     steps:
@@ -143,5 +178,6 @@ jobs:
             - Windows: unzip and run twin-karumba.exe (not signed yet: More info, Run anyway).
             - macOS (Apple Silicon and Intel): unzip and open Twin Karumba (first time: right-click, Open).
             - Linux (x86-64): unpack and run ./twin-karumba.
+            - Android (8.0+, 64-bit): open twin-karumba-android.apk on the phone and allow installing it.
             See https://nelg.github.io/twin-karumba/ and the LICENSE (beta: not yet free to copy or change).
           files: dist/twin-karumba-*.*

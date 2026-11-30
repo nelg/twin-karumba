@@ -40,7 +40,12 @@ pub struct Input {
     pub crane: bool,
     /// Mouse mode: the heli chases this point (art px, screen space).
     pub mouse: Option<Vec2>,
+    /// Touch play: the crane lowers by itself after hovering in range for a moment.
+    pub auto_crane: bool,
 }
+
+/// Seconds to hover over a crane site before the auto crane (touch play) lowers the hook.
+pub const AUTO_CRANE_S: f32 = 0.25;
 
 // ------------------------------------------------------------------ players
 
@@ -100,6 +105,8 @@ pub struct Player {
     pub laser_end: Option<Vec2>,
     pub laser_snd: f32,
     pub hoist: Option<(usize, f32)>, // (site index, time)
+    /// how long the ship has hovered in crane range (auto crane)
+    pub crane_dwell: f32,
     pub alpha: f32,
     pub anim: f32,
 }
@@ -140,6 +147,7 @@ impl Player {
             laser_end: None,
             laser_snd: 0.0,
             hoist: None,
+            crane_dwell: 0.0,
             alpha: 1.0,
             anim: 0.0,
         }
@@ -786,6 +794,14 @@ impl Game {
 
     /// Debug: number keys 1-9 jump straight to that section (stage). Players who are
     /// out of lives come back so you can keep testing.
+    /// Something worth shooting on screen ahead of player `i` (touch auto-fire only
+    /// fires then, since every bullet burns fuel).
+    pub fn target_ahead(&self, i: usize) -> bool {
+        let p = &self.players[i];
+        let right = self.cam_x + SCREEN_W;
+        p.alive && self.enemies.iter().any(|e| !e.dead && e.x > p.x && e.x < right && (e.y - p.y).abs() < 110.0)
+    }
+
     pub fn jump_to_section(&mut self, n: usize, level: &Level) {
         if n == 0 || n > self.sections.len() {
             return;
@@ -1229,15 +1245,17 @@ impl Game {
             None => {
                 let two = self.players[1].joined && !self.players[1].out;
                 let p = &mut self.players[i];
-                for (k, site) in self.sites.iter().enumerate() {
-                    if site.two_only && !two {
-                        continue;
-                    }
-                    if inp.crane && !site.done && (belly.x - site.x).abs() < 30.0 && belly.y < site.y && site.y - belly.y < cfg.hoist_height {
+                let near = self.sites.iter().position(|site| {
+                    (!site.two_only || two) && !site.done && (belly.x - site.x).abs() < 30.0 && belly.y < site.y && site.y - belly.y < cfg.hoist_height
+                });
+                // touch play: hovering in range for a moment lowers the hook by itself
+                p.crane_dwell = if near.is_some() && inp.auto_crane { p.crane_dwell + dt } else { 0.0 };
+                if let Some(k) = near {
+                    if inp.crane || p.crane_dwell >= AUTO_CRANE_S {
                         p.hoist = Some((k, 0.0));
+                        p.crane_dwell = 0.0;
                         self.sfx_queue.push(("door", 0.6));
                         self.sfx_queue.push(("winch", 0.6));
-                        break;
                     }
                 }
             }

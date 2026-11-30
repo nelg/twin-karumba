@@ -11,6 +11,7 @@ Ready-made builds for Windows, macOS and Linux are on the [releases page](https:
 - **Windows:** unzip `twin-karumba-windows-x86_64.zip` and run `twin-karumba.exe`. It isn't signed yet, so Windows may say "Windows protected your PC": choose *More info*, then *Run anyway*.
 - **macOS** (Apple Silicon and Intel): unzip `twin-karumba-macos-universal.zip` and open *Twin Karumba*. The first time, right-click it and choose *Open*, because it isn't signed yet.
 - **Linux** (x86-64): unpack `twin-karumba-linux-x86_64.tar.gz` and run `./twin-karumba`.
+- **Android** (8.0 or newer, 64-bit ARM): open `twin-karumba-android.apk` on the phone and allow installing from that app when asked. It isn't on Google Play.
 
 The builds come from `.github/workflows/build.yml` on every push. To publish a release, set `version` in Cargo.toml and run `git push origin main:release`: the pipeline creates release `v<version>` with the three files.
 
@@ -25,6 +26,8 @@ cargo run --release
 
 The first build downloads and compiles the dependencies, which takes about a minute. After that a rebuild takes a few seconds.
 
+**Android build:** `android/build-apk.sh` makes `target/android-apk/twin-karumba.apk` (it needs the Android SDK and NDK; the comments at the top list what else). The pipeline runs it as the `android` job. The game code is the same; `src/touch.rs` adds the touch controls.
+
 **Single-file build** (for packaging): `cargo build --release --features embed` packs everything in `assets/` into the executable (about 5.4 MB instead of 1.9 MB), so `target/release/twin-karumba-rs` runs on its own with no `assets/` folder. The high score is then saved next to the executable. Without the flag the game reads the `assets/` folder as usual, which is handier while editing art, levels or tuning.json. `build.rs` does the packing; no extra libraries are needed.
 
 ## Controls
@@ -35,6 +38,8 @@ The first build downloads and compiles the dependencies, which takes about a min
 | 2 players: P1 | WASD | Space or F | Left Shift or G | E |
 | 2 players: P2 | Arrows | Right Ctrl, Enter or K | Right Shift or L | / or Right Alt |
 | Mouse (M toggles) | Heli chases the cursor | Left button | Right button | Middle button |
+
+**Touch (Android):** drag a finger anywhere to fly: the heli flies to a point just above your fingertip, so the finger doesn't hide it, and hovers when you let go. FIRE is the see-through button at the bottom right, BOMB at the bottom left. The guns fire by themselves while you steer and something is on screen ahead (each bullet burns fuel); tap FIRE to switch auto-fire off and on, and hold FIRE to fire anyway. The crane is automatic: hover in range for a quarter of a second. The phone's Back button or the pause button under the HUD pauses (Back again: title). It's 1 player until a keyboard or game controller is used; a controller plays as P2's keys (stick or D-pad, A/R1 fire, B/L1 bomb, X/Y crane, Start pause), so in 1-player mode it flies P1.
 
 Hold fire for the cannon and hold bomb to keep dropping torpedoes as they reload. P2 can drop in any time by pressing their fire key.
 
@@ -104,6 +109,7 @@ Every number comes from `assets/tuning.json`, so you can edit it without recompi
 | `game.rs` | players, enemies, weapons, pickups, boss, checkpoints (the big one) |
 | `fx.rs` | explosions, particles, glow flashes |
 | `hud.rs` | the HUD bar |
+| `touch.rs` | touch controls: steering finger, FIRE/BOMB buttons, pause menu and number pad |
 | `xm.rs` | the .xm tracker player |
 | `music.rs` | picks songs and channel mixes from the game state |
 | `pixel.rs` | placeholder sprites painted in code, glow texture, the 5x5 HUD font |
@@ -127,5 +133,9 @@ Comments marked "Rust note" explain the Rust-specific parts.
 | `TK_WINDOWED=1` | start in a window instead of full screen |
 | `TK_SHOTS=5:a.png,9:b.png` | save 1080p screenshots at those times |
 | `TK_QUIT=10` | quit after 10 seconds |
+| `TK_TOUCH=1` | touch controls on a desktop (left mouse button = finger) |
+| `TK_TOUCH_FINGER=300,330` | with `TK_TOUCH`: hold a finger down there (art px) |
+| `TK_TOUCH_TAPS=1:500,230;2:403,358` | with `TK_TOUCH`: tap there at those times |
+| `TK_FIRE_MODE=hold` or `sticky` | touch fire: hold FIRE only, or tap FIRE to start/stop (default auto) |
 | `TK_RENDER_XM=song.xm:out.raw:30` | render 30 s of a song to raw 16-bit stereo and quit |
 | `TK_RENDER_MUTE=6,7,8,9` | with `TK_RENDER_XM`: silence those channels (6-9 are Karumba Beach's extra in-game leads) |

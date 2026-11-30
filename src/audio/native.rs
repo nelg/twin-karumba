@@ -1,4 +1,4 @@
-//! Sound output for Windows and macOS through `cpal` (WASAPI / CoreAudio).
+//! Sound output for Windows, macOS and Android through `cpal` (WASAPI / CoreAudio / AAudio).
 //!
 //! The mixer thread produces 44.1 kHz stereo chunks and hands them over a small
 //! channel; cpal's callback pulls them out, converting to the device's rate and
@@ -41,7 +41,13 @@ impl Output {
     }
 
     pub fn name(&self) -> &'static str {
-        if cfg!(target_os = "windows") { "wasapi" } else { "coreaudio" }
+        if cfg!(target_os = "windows") {
+            "wasapi"
+        } else if cfg!(target_os = "android") {
+            "aaudio"
+        } else {
+            "coreaudio"
+        }
     }
 
     /// Blocks until there's room for the chunk. Returns false if the stream went away.

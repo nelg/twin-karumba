@@ -25,6 +25,7 @@ mod pixel;
 mod scores;
 mod terrain;
 mod title;
+mod touch;
 mod tuning;
 mod xm;
 
@@ -43,10 +44,26 @@ fn conf() -> Conf {
         window_height: 720,
         window_resizable: true,
         high_dpi: false,
-        // opens full screen unless TK_WINDOWED is set (F11 toggles)
-        fullscreen: std::env::var("TK_WINDOWED").is_err(),
+        // opens full screen unless TK_WINDOWED is set (F11 toggles); always on phones
+        fullscreen: cfg!(target_os = "android") || std::env::var("TK_WINDOWED").is_err(),
         ..Default::default()
     }
+}
+
+/// Android: the Java side (miniquad's MainActivity) loads the game as a library and
+/// calls `quad_main`. `cargo quad-apk` normally adds this; android/build-apk.sh doesn't.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "C" fn quad_main() {
+    main();
+}
+
+/// Android: MainActivity calls this when the app goes to the background (true) or
+/// comes back (false). The sound stops at once, and the game is paused on return.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_nz_ogilvie_twinkarumba_MainActivity_tkSetPaused(_env: *mut std::ffi::c_void, _class: *mut std::ffi::c_void, paused: u8) {
+    audio::set_app_paused(paused != 0);
 }
 
 const VERTEX: &str = r#"#version 100
@@ -152,6 +169,7 @@ fn read_inputs(two: bool, mouse_mode: bool, mouse_pos: Vec2) -> [Input; 2] {
         bomb: any(&[KeyCode::LeftShift, KeyCode::G]),
         crane: is_key_pressed(KeyCode::E),
         mouse: None,
+        auto_crane: false,
     };
     let p2 = Input {
         mx: axis(&[KeyCode::Left], &[KeyCode::Right]),
@@ -160,6 +178,7 @@ fn read_inputs(two: bool, mouse_mode: bool, mouse_pos: Vec2) -> [Input; 2] {
         bomb: any(&[KeyCode::RightShift, KeyCode::L, KeyCode::Kp0]),
         crane: is_key_pressed(KeyCode::Slash) || is_key_pressed(KeyCode::RightAlt) || is_key_pressed(KeyCode::KpDecimal),
         mouse: None,
+        auto_crane: false,
     };
     if !two {
         p1.mx = (p1.mx + p2.mx).clamp(-1.0, 1.0);
@@ -199,11 +218,17 @@ fn autopilot(g: &Game, level: &Level) -> Input {
     }
     let my = ((target - p.y) / 30.0).clamp(-1.0, 1.0);
     let mx = ((g.cam_x + 330.0 - p.x) / 60.0).clamp(-1.0, 1.0);
-    Input { mx, my, fire: true, bomb: (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None }
+    Input { mx, my, fire: true, bomb: (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None, auto_crane: false }
 }
 
 /// Where save files go: next to the executable in a single-file build, else beside assets/.
 fn save_path(name: &str) -> std::path::PathBuf {
+    // Android: the app's own private folder
+    if cfg!(target_os = "android") {
+        let dir = std::path::PathBuf::from("/data/data/nz.ogilvie.twinkarumba/files");
+        let _ = std::fs::create_dir_all(&dir);
+        return dir.join(name);
+    }
     if assets::embedded() {
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
             return dir.join(name);
@@ -292,6 +317,9 @@ async fn main() {
     let mut crt_on = std::env::var("TK_CRT").map_or(true, |v| v != "0");
     let mut full = std::env::var("TK_WINDOWED").is_err();
     let mut mouse_mode = false;
+    // touch controls (Android, or TK_TOUCH=1 for testing); `numpad`: the level code pad is open
+    let mut tc = touch::Touch::new();
+    let mut numpad = false;
     let mut title_cam = 0.0f32;
     let mut show = title::Show::new();
     let mut rotor: Option<u64> = None;
@@ -350,6 +378,16 @@ async fn main() {
         let (ox, oy) = ((sw - SCREEN_W * scale) / 2.0, (sh - SCREEN_H * scale) / 2.0);
         let (mx, my) = mouse_position();
         let mouse_art = vec2((mx - ox) / scale, (my - oy) / scale);
+        let to_art = |p: Vec2| vec2((p.x - ox) / scale, (p.y - oy) / scale);
+        tc.update(&to_art, matches!(&screen, Screen::Play { paused: false, .. }), dt);
+        // Android's Back button: pauses the game (again: back to the title)
+        let back = is_key_pressed(KeyCode::Back);
+        // Android: coming back from the background pauses the game
+        if audio::take_resumed() {
+            if let Screen::Play { paused, .. } = &mut screen {
+                *paused = true;
+            }
+        }
 
         // ---------- update ----------
         let mut next: Option<Screen> = None;
@@ -365,6 +403,46 @@ async fn main() {
                 if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) || is_key_pressed(KeyCode::Tab) {
                     *sel = (*sel + 1).min(2);
                 }
+                // touch: tap a menu row; the level code box opens a number pad
+                let mut pad_digit: Option<u8> = None;
+                let mut pad_del = false;
+                let mut touch_start = false;
+                if numpad {
+                    if let Some(&tap) = tc.taps.first() {
+                        for pd in touch::number_pads() {
+                            if pd.hit(&tc.taps) {
+                                match pd.label.as_str() {
+                                    "DEL" => pad_del = true,
+                                    "OK" => numpad = false,
+                                    d => pad_digit = d.parse().ok(),
+                                }
+                            }
+                        }
+                        if !touch::number_pad_area().contains(tap) && !title_row(tap).is_some_and(|r| r == 2) {
+                            numpad = false;
+                            *sel = 0;
+                        }
+                    }
+                } else if let Some(&tap) = tc.taps.first() {
+                    match title_row(tap) {
+                        Some(2) => {
+                            *sel = 2;
+                            numpad = true;
+                            code.clear();
+                        }
+                        Some(1) if !tc.keyboard_seen => {} // 2 players needs a keyboard or controller
+                        Some(r) => {
+                            *sel = r;
+                            touch_start = true;
+                        }
+                        None => {
+                            if *sel == 2 {
+                                *sel = 0;
+                            }
+                            touch_start = true;
+                        }
+                    }
+                }
                 if *sel == 2 {
                     // the level code box: type 4 digits
                     let digits = [
@@ -373,15 +451,16 @@ async fn main() {
                         (KeyCode::Key8, KeyCode::Kp8), (KeyCode::Key9, KeyCode::Kp9),
                     ];
                     for (d, &(a, b)) in digits.iter().enumerate() {
-                        if (is_key_pressed(a) || is_key_pressed(b)) && code.len() < 4 {
+                        if (is_key_pressed(a) || is_key_pressed(b) || pad_digit == Some(d as u8)) && code.len() < 4 {
                             code.push(char::from(b'0' + d as u8));
                             sfx.play("cannon", 0.3);
                         }
                     }
-                    if is_key_pressed(KeyCode::Backspace) {
+                    if is_key_pressed(KeyCode::Backspace) || pad_del {
                         code.pop();
                     }
                     if code.len() == 4 {
+                        numpad = false;
                         match game::LEVEL_CODES.iter().find(|c| c.1 == code.as_str()) {
                             Some(&(l, _)) => {
                                 *start_level = l;
@@ -403,10 +482,12 @@ async fn main() {
                     if is_key_pressed(KeyCode::Key2) {
                         *sel = 1;
                     }
+                    // (on a phone every tap is also a mouse click, so touch has its own rows)
                     let start = [KeyCode::Space, KeyCode::Enter, KeyCode::Z, KeyCode::F, KeyCode::Key1, KeyCode::Key2, KeyCode::KpEnter, KeyCode::RightControl]
                         .iter()
                         .any(|&k| is_key_pressed(k))
-                        || is_mouse_button_pressed(MouseButton::Left);
+                        || (is_mouse_button_pressed(MouseButton::Left) && !tc.enabled)
+                        || touch_start;
                     if start && *t > 0.4 {
                         sfx.play("checkpoint", 0.7);
                         music.level = *start_level;
@@ -415,6 +496,16 @@ async fn main() {
                 }
                 if is_key_pressed(KeyCode::Escape) {
                     break;
+                }
+                if back {
+                    if numpad {
+                        numpad = false;
+                        *sel = 0;
+                    } else if cfg!(target_os = "android") {
+                        // Back on the title leaves the game
+                        table.save(&save_path("hiscores.txt"));
+                        std::process::exit(0);
+                    }
                 }
             }
             Screen::Name { queue, name, t, marks } => {
@@ -428,7 +519,12 @@ async fn main() {
                 if is_key_pressed(KeyCode::Backspace) {
                     name.pop();
                 }
-                if (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter)) && *t > 0.3 {
+                // touch: the phone's keyboard comes up (a tap brings it back), OK finishes
+                let ok_tap = tc.enabled && name_ok_pad().hit(&tc.taps);
+                if tc.enabled && (*t <= dt * 1.5 || (!tc.taps.is_empty() && !ok_tap)) {
+                    macroquad::miniquad::window::show_keyboard(true);
+                }
+                if (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) || ok_tap) && *t > 0.3 {
                     let (_, score) = queue.remove(0);
                     if let Some(at) = table.insert(score, name) {
                         for m in marks.iter_mut() {
@@ -444,6 +540,9 @@ async fn main() {
                     name.clear();
                     *t = 0.0;
                     if queue.is_empty() {
+                        if tc.enabled {
+                            macroquad::miniquad::window::show_keyboard(false);
+                        }
                         next = Some(Screen::Board { t: 0.0, marks: marks.clone() });
                     }
                 }
@@ -451,14 +550,35 @@ async fn main() {
             Screen::Board { t, .. } => {
                 *t += dt;
                 title_cam += 45.0 * dt;
-                let skip = [KeyCode::Space, KeyCode::Enter, KeyCode::Escape, KeyCode::RightControl, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k));
+                let skip = [KeyCode::Space, KeyCode::Enter, KeyCode::Escape, KeyCode::RightControl, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k))
+                    || !tc.taps.is_empty()
+                    || back;
                 if *t > 12.0 || (skip && *t > 1.0) {
                     next = Some(title_screen());
                 }
             }
             Screen::Play { game, paused, lvl } => {
-                if is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Pause) {
+                if back {
+                    if *paused {
+                        next = Some(title_screen());
+                    } else {
+                        *paused = true;
+                    }
+                } else if is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Pause) || tc.pause_tap {
                     *paused = !*paused;
+                } else if *paused && tc.enabled && !tc.taps.is_empty() {
+                    // the touch pause menu
+                    let pads = touch::pause_pads(music_on, crt_on);
+                    if pads[0].hit(&tc.taps) {
+                        *paused = false;
+                    } else if pads[1].hit(&tc.taps) {
+                        music_on = !music_on;
+                        sfx.audio.set_master(if music_on { 1.0 } else { 0.0 });
+                    } else if pads[2].hit(&tc.taps) {
+                        crt_on = !crt_on;
+                    } else if pads[3].hit(&tc.taps) {
+                        next = Some(title_screen());
+                    }
                 }
                 if is_key_pressed(KeyCode::Escape) {
                     next = Some(title_screen());
@@ -488,6 +608,15 @@ async fn main() {
                     if autopilot_on {
                         inputs[0] = autopilot(game, level);
                     }
+                    // touch: the heli chases the finger; FIRE, BOMB and the auto crane
+                    if tc.enabled {
+                        if let Some(target) = tc.target() {
+                            inputs[0].mouse = Some(target);
+                        }
+                        inputs[0].fire |= tc.fire(game.target_ahead(0));
+                        inputs[0].bomb |= tc.bomb_down;
+                        inputs[0].auto_crane = true;
+                    }
                     // P2 drops in by pressing their fire key, only mid-level: on the
                     // level-complete screen Enter means "go on", not "player 2 joins"
                     if !game.players[1].joined
@@ -498,7 +627,9 @@ async fn main() {
                     }
                     let fire_now = [KeyCode::Space, KeyCode::Enter, KeyCode::RightControl, KeyCode::KpEnter, KeyCode::F, KeyCode::Z]
                         .iter()
-                        .any(|&k| is_key_pressed(k));
+                        .any(|&k| is_key_pressed(k))
+                        || tc.fire_tap
+                        || !tc.taps.is_empty();
                     game.update(level, inputs, dt);
                     game.play_sounds(&mut sfx);
                     hiscore = hiscore.max(game.hiscore);
@@ -522,6 +653,7 @@ async fn main() {
             }
         }
         if let Some(n) = next {
+            numpad = false;
             if matches!(n, Screen::Title { .. }) {
                 music.title(&sfx.audio);
                 music.level = 1;
@@ -596,16 +728,40 @@ async fn main() {
         set_camera(&ui_cam);
         match &screen {
             Screen::Play { game, paused, .. } => {
-                hud::draw(game, &sprites, clock);
+                hud::draw(game, &sprites, clock, !tc.enabled || tc.keyboard_seen);
                 game.draw_message();
+                if !*paused && matches!(game.phase, Phase::Playing) {
+                    tc.draw(clock);
+                }
                 if *paused {
                     draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.0, 0.0, 0.05, 0.5));
-                    draw_text_px_centered("PAUSED", SCREEN_W / 2.0, 220.0, 6.0, WHITE, Some(BLACK));
-                    draw_text_px_centered("P RESUME   ESC TITLE   V CRT   M MOUSE   N SOUND", SCREEN_W / 2.0, 290.0, 2.0, WHITE, None);
+                    draw_text_px_centered("PAUSED", SCREEN_W / 2.0, 200.0, 6.0, WHITE, Some(BLACK));
+                    if tc.enabled {
+                        for pd in touch::pause_pads(music_on, crt_on) {
+                            pd.draw(Color::new(0.6, 0.7, 1.0, 1.0));
+                        }
+                    } else {
+                        draw_text_px_centered("P RESUME   ESC TITLE   V CRT   M MOUSE   N SOUND", SCREEN_W / 2.0, 290.0, 2.0, WHITE, None);
+                    }
                 }
             }
-            Screen::Title { sel, t, code, bad, start_level } => draw_title(*sel, *t, hiscore, &sprites, &logo, mouse_mode, crt_on, code, *bad, *start_level),
-            Screen::Name { queue, name, t, .. } => draw_name_entry(queue[0], name, *t, clock),
+            Screen::Title { sel, t, code, bad, start_level } => {
+                draw_title(*sel, *t, hiscore, &sprites, &logo, mouse_mode, crt_on, code, *bad, *start_level, &tc);
+                if numpad {
+                    let a = touch::number_pad_area();
+                    draw_rectangle(a.x, a.y, a.w, a.h, Color::new(0.02, 0.02, 0.08, 1.0));
+                    draw_rectangle_lines(a.x, a.y, a.w, a.h, 2.0, Color::new(1.0, 0.9, 0.5, 1.0));
+                    for pd in touch::number_pads() {
+                        pd.draw(Color::new(0.5, 0.5, 0.7, 1.0));
+                    }
+                }
+            }
+            Screen::Name { queue, name, t, .. } => {
+                draw_name_entry(queue[0], name, *t, clock);
+                if tc.enabled {
+                    name_ok_pad().draw(hud::player_color(queue[0].0));
+                }
+            }
             Screen::Board { t, marks } => draw_board(&table, marks, *t),
         }
 
@@ -642,6 +798,18 @@ async fn main() {
     table.save(&save_path("hiscores.txt"));
 }
 
+/// The title menu rows (art px): which row a tap is on, if any.
+const TITLE_ROWS: [f32; 3] = [172.0, 198.0, 224.0];
+fn title_row(p: Vec2) -> Option<usize> {
+    let cx = SCREEN_W / 2.0;
+    TITLE_ROWS.iter().position(|&y| p.x > cx - 140.0 && p.x < cx + 140.0 && p.y > y - 6.0 && p.y < y + 21.0)
+}
+
+/// The OK button under the name box (touch).
+fn name_ok_pad() -> touch::Pad {
+    touch::Pad::new(SCREEN_W / 2.0 - 60.0, 310.0, 120.0, 40.0, "OK")
+}
+
 /// The title logo picture plus a white copy for the light sweep.
 struct Logo {
     tex: Texture2D,
@@ -649,7 +817,9 @@ struct Logo {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse_mode: bool, crt_on: bool, code: &str, bad: f32, start_level: usize) {
+fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse_mode: bool, crt_on: bool, code: &str, bad: f32, start_level: usize, tc: &touch::Touch) {
+    // a phone with no keyboard or controller: touch help instead of the key boxes, 1 player only
+    let touch_only = tc.enabled && !tc.keyboard_seen;
     let cx = SCREEN_W / 2.0;
     let shadow = Some(Color::new(0.05, 0.03, 0.12, 1.0));
     draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.02, 0.01, 0.06, 0.35));
@@ -670,10 +840,16 @@ fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse
     }
     draw_text_px_centered("TANDEM ROTOR ASSAULT", cx, 135.0, 2.0, Color::new(1.0, 0.82, 0.3, 1.0), Some(Color::new(0.1, 0.03, 0.1, 1.0)));
     // menu with a torpedo cursor
-    let rows_y = [172.0, 198.0, 224.0];
+    let rows_y = TITLE_ROWS;
     for (i, item) in ["1 PLAYER", "2 PLAYERS", "LEVEL CODE"].iter().enumerate() {
         let y = rows_y[i];
         let c = if i == sel { WHITE } else { Color::new(0.6, 0.6, 0.75, 1.0) };
+        if i == 1 && touch_only {
+            // greyed out until a keyboard or controller is used
+            draw_text_px(item, cx - 90.0, y, 3.0, Color::new(0.35, 0.35, 0.45, 1.0), shadow);
+            draw_text_px("KEYBOARD OR PAD", cx + 104.0, y + 4.0, 2.0, Color::new(0.5, 0.5, 0.62, 1.0), shadow);
+            continue;
+        }
         draw_text_px(item, cx - 90.0, y, 3.0, c, shadow);
         if i == sel {
             sp.torpedo[0].draw(0, 0, cx - 120.0 + (t * 6.0).sin() * 3.0, y + 7.0, 0.8, 0.0, false, WHITE);
@@ -698,10 +874,15 @@ fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse
     } else if start_level > 1 {
         draw_text_px_centered(&format!("CODE OK  STARTS AT LEVEL {start_level}"), cx, msg_y, 2.0, Color::new(0.4, 1.0, 0.5, 1.0), shadow);
     } else if sel == 2 {
-        draw_text_px_centered("TYPE THE 4 DIGIT CODE", cx, msg_y, 2.0, Color::new(0.8, 0.85, 1.0, 1.0), shadow);
+        let ask = if tc.enabled && !tc.keyboard_seen { "TAP IN THE 4 DIGIT CODE" } else { "TYPE THE 4 DIGIT CODE" };
+        draw_text_px_centered(ask, cx, msg_y, 2.0, Color::new(0.8, 0.85, 1.0, 1.0), shadow);
     }
     if ((t * 2.0) as i32) % 2 == 0 && sel != 2 {
-        draw_text_px_centered("PRESS FIRE", cx, 272.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
+        draw_text_px_centered(if tc.enabled { "TAP TO START" } else { "PRESS FIRE" }, cx, 272.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
+    }
+    if touch_only {
+        draw_touch_help(t, tc.mode);
+        return;
     }
     // key boxes: P1 cyan on the left, P2 pink on the right
     let p1 = [("MOVE", "W A S D"), ("FIRE", "SPACE / F"), ("BOMB", "L-SHIFT / G"), ("CRANE", "E")];
@@ -739,6 +920,32 @@ fn key_box(x: f32, y: f32, title: &str, rows: &[(&str, &str)], col: Color, t: f3
         draw_rectangle_lines(kx, ry, kw, 17.0, 1.0, edge);
         draw_text_px(keys, kx + 5.0, ry + 3.0, 2.0, WHITE, None);
     }
+}
+
+/// The title's help for touch play: how to fly, the buttons, the crane.
+fn draw_touch_help(t: f32, mode: touch::FireMode) {
+    let fire_help = match mode {
+        touch::FireMode::Auto => "GUNS FIRE BY THEMSELVES. TAP FIRE: AUTO ON/OFF",
+        touch::FireMode::Hold => "HOLD FIRE (RIGHT) TO SHOOT, BOMB IS LEFT",
+        touch::FireMode::Sticky => "TAP FIRE (RIGHT) TO START/STOP, BOMB IS LEFT",
+    };
+    let cx = SCREEN_W / 2.0;
+    let shadow = Some(Color::new(0.05, 0.03, 0.12, 1.0));
+    let col = hud::player_color(0);
+    // see-through FIRE and BOMB buttons where they'll be in the game
+    for (b, label) in [(touch::FIRE, "FIRE"), (touch::BOMB, "BOMB")] {
+        draw_circle(b.c.x, b.c.y, b.r, Color::new(0.6, 0.7, 1.0, 0.12));
+        draw_circle_lines(b.c.x, b.c.y, b.r, 2.0, Color::new(1.0, 1.0, 1.0, 0.4));
+        draw_text_px_centered(label, b.c.x, b.c.y - 5.0, 2.0, Color::new(1.0, 1.0, 1.0, 0.6), None);
+    }
+    draw_rectangle(cx - 290.0, 284.0, 580.0, 70.0, Color::new(0.02, 0.02, 0.08, 0.6));
+    draw_rectangle_lines(cx - 290.0, 284.0, 580.0, 70.0, 1.0, Color::new(col.r, col.g, col.b, 0.6));
+    let note = Color::new(0.8, 0.85, 1.0, 1.0);
+    let gold = Color::new(1.0, 0.9, 0.5, 0.75 + 0.25 * (t * 3.0).sin());
+    draw_text_px_centered("DRAG TO FLY: THE HELI STAYS ABOVE YOUR FINGER", cx, 289.0, 2.0, note, shadow);
+    draw_text_px_centered(fire_help, cx, 305.0, 2.0, note, shadow);
+    draw_text_px_centered("CRANE: JUST HOVER LOW OVER PILOTS AND CRATES", cx, 321.0, 2.0, gold, shadow);
+    draw_text_px_centered("BACK PAUSES.  KEYBOARD OR PAD: 2 PLAYERS", cx, 337.0, 2.0, note, shadow);
 }
 
 fn draw_name_entry(who: (usize, i32), name: &str, t: f32, clock: f32) {

@@ -31,7 +31,8 @@ fn bar(x: f32, y: f32, w: f32, h: f32, frac: f32, cols: [Color; 3]) {
     }
 }
 
-pub fn draw(g: &Game, sp: &Sprites, t: f32) {
+/// `join_hint`: show "2UP PRESS FIRE TO JOIN" (not on a phone without keyboard or controller).
+pub fn draw(g: &Game, sp: &Sprites, t: f32, join_hint: bool) {
     draw_rectangle(0.0, 0.0, SCREEN_W, HUD_H, Color::new(20.0 / 255.0, 16.0 / 255.0, 38.0 / 255.0, 0.94));
     draw_rectangle(0.0, HUD_H - 2.0, SCREEN_W, 1.0, Color::new(90.0 / 255.0, 80.0 / 255.0, 140.0 / 255.0, 1.0));
     draw_rectangle(0.0, HUD_H - 1.0, SCREEN_W, 1.0, OL);
@@ -40,7 +41,7 @@ pub fn draw(g: &Game, sp: &Sprites, t: f32) {
         let col = player_color(i);
         let x0 = if i == 0 { 6.0 } else { SCREEN_W - 330.0 };
         if !p.joined {
-            if ((t * 2.0) as i32) % 2 == 0 {
+            if join_hint && ((t * 2.0) as i32) % 2 == 0 {
                 draw_text_px("2UP  PRESS FIRE TO JOIN", x0 + 40.0, 8.0, 1.0, col, None);
             }
             continue;

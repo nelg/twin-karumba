@@ -8,12 +8,19 @@ edition = "2024"
 [features]
 embed = []
 
+# Android: the same game built as a library that the Java activity loads
+# (android/build-apk.sh builds it and packs the APK).
+[[example]]
+name = "twin_karumba_android"
+path = "src/main.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 libloading = "0.9.1"
 macroquad = { version = "0.4", default-features = false }
 serde_json = "1.0.154"
 
-# Windows and macOS sound output (WASAPI / CoreAudio). Linux uses PulseAudio or ALSA
+# Windows, macOS and Android sound output (WASAPI / CoreAudio / AAudio). Linux uses PulseAudio or ALSA
 # directly through libloading instead (see src/audio.rs).
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 cpal = "0.18"

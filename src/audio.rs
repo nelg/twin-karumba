@@ -5,7 +5,7 @@
 //! - Linux: PulseAudio (this is what PipeWire desktops provide through pipewire-pulse),
 //!   or ALSA directly if no Pulse/PipeWire server is running. Both libraries are
 //!   opened at run time (`libloading`), so the game still starts, silently, without them.
-//! - Windows and macOS: the `cpal` crate (WASAPI / CoreAudio).
+//! - Windows, macOS and Android: the `cpal` crate (WASAPI / CoreAudio / AAudio).
 //!
 //! Rust note: the mixer state lives in an `Arc<Mutex<..>>`. `Arc` is a shared,
 //! reference-counted pointer that can cross threads; `Mutex` makes sure only one
@@ -17,7 +17,26 @@ use libloading::{Library, Symbol};
 #[cfg(target_os = "linux")]
 use std::ffi::{c_char, c_int, c_void, CString};
 use crate::xm;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Android: the app is in the background (no sound, the mixer waits).
+static APP_PAUSED: AtomicBool = AtomicBool::new(false);
+/// Android: the app came back from the background (the game pauses itself).
+static RESUMED: AtomicBool = AtomicBool::new(false);
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn set_app_paused(paused: bool) {
+    APP_PAUSED.store(paused, Ordering::Relaxed);
+    if !paused {
+        RESUMED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// True once after the app came back from the background.
+pub fn take_resumed() -> bool {
+    RESUMED.swap(false, Ordering::Relaxed)
+}
 
 pub const RATE: u32 = 44100;
 const CHUNK: usize = 1024; // frames per write (~23 ms)
@@ -191,6 +210,11 @@ fn mix_thread(state: Arc<Mutex<State>>, mut out: Output) {
     let mut song_buf = vec![0f32; CHUNK * 2];
     let mut old_buf = vec![0f32; CHUNK * 2];
     loop {
+        if APP_PAUSED.load(Ordering::Relaxed) {
+            // in the background: stay quiet and keep the music where it was
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            continue;
+        }
         mix.iter_mut().for_each(|x| *x = 0.0);
         {
             let mut guard = state.lock().unwrap();
