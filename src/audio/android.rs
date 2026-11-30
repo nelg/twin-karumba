@@ -168,9 +168,16 @@ impl Output {
                 Ok(0) => break, // the phone isn't taking sound: checked below
                 Ok(n) => done += n as usize,
                 Err(e) => {
-                    let why = format!("LOST {e:?}");
-                    self.next_config(&why);
-                    return true;
+                    // ndk 0.9 bug: `write` only treats 0 as success, so a normal
+                    // "wrote n frames" (n > 0) arrives here as an error code n.
+                    let n = i32::from(e);
+                    if n > 0 {
+                        done += n as usize;
+                    } else {
+                        let why = format!("LOST {e:?}");
+                        self.next_config(&why);
+                        return true;
+                    }
                 }
             }
         }

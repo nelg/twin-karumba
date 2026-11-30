@@ -446,22 +446,22 @@ async fn main() {
                         }
                     }
                 } else if let Some(&tap) = tc.taps.first() {
-                    match title_row(tap) {
-                        Some(2) => {
-                            *sel = 2;
-                            numpad = true;
-                            code.clear();
+                    // only the FIRE button starts; menu rows just select
+                    if touch::FIRE.hit(tap) {
+                        if *sel == 2 {
+                            *sel = 0;
                         }
-                        Some(1) if !tc.keyboard_seen => {} // 2 players needs a keyboard or controller
-                        Some(r) => {
-                            *sel = r;
-                            touch_start = true;
-                        }
-                        None => {
-                            if *sel == 2 {
-                                *sel = 0;
+                        touch_start = true;
+                    } else {
+                        match title_row(tap) {
+                            Some(2) => {
+                                *sel = 2;
+                                numpad = true;
+                                code.clear();
                             }
-                            touch_start = true;
+                            Some(1) if !tc.keyboard_seen => {} // 2 players needs a keyboard or controller
+                            Some(r) => *sel = r,
+                            None => {}
                         }
                     }
                 }
@@ -769,6 +769,9 @@ async fn main() {
             }
             Screen::Title { sel, t, code, bad, start_level } => {
                 draw_title(*sel, *t, hiscore, &sprites, &logo, mouse_mode, crt_on, code, *bad, *start_level, &tc);
+                if tc.enabled && !numpad {
+                    draw_touch_buttons(*t); // on top of the key boxes
+                }
                 if numpad {
                     touch::draw_code_screen(code, *t);
                 }
@@ -780,7 +783,7 @@ async fn main() {
                     let c = if ok { Color::new(0.6, 0.9, 0.6, 1.0) } else { Color::new(1.0, 0.5, 0.5, 1.0) };
                     let master = if music_on { "" } else { "  (SOUND OFF)" };
                     let paused = if audio::app_paused() { "  (APP PAUSED)" } else { "" };
-                    draw_text_px_centered(&format!("{}{master}{paused}", snd.to_uppercase()), SCREEN_W / 2.0, SCREEN_H - 14.0, 1.0, c, Some(BLACK));
+                    draw_text_px_centered(&format!("{}{master}{paused}", snd.to_uppercase()), SCREEN_W / 2.0, SCREEN_H - 22.0, 2.0, c, Some(BLACK));
                 }
             }
             Screen::Name { queue, name, t, .. } => {
@@ -930,7 +933,7 @@ fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse
         draw_text_px_centered(ask, cx, msg_y, 2.0, Color::new(0.8, 0.85, 1.0, 1.0), shadow);
     }
     if ((t * 2.0) as i32) % 2 == 0 && sel != 2 {
-        draw_text_px_centered(if tc.enabled { "TAP TO START" } else { "PRESS FIRE" }, cx, 272.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
+        draw_text_px_centered("PRESS FIRE", cx, 272.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
     }
     if touch_only {
         draw_touch_help(t, tc.mode);
@@ -974,6 +977,18 @@ fn key_box(x: f32, y: f32, title: &str, rows: &[(&str, &str)], col: Color, t: f3
     }
 }
 
+/// See-through FIRE and BOMB buttons where they'll be in the game; FIRE pulses
+/// because pressing it starts the game.
+fn draw_touch_buttons(t: f32) {
+    let glow = 0.5 + 0.5 * (t * 4.0).sin().abs();
+    for (b, label, pulse) in [(touch::FIRE, "FIRE", true), (touch::BOMB, "BOMB", false)] {
+        let a = if pulse { 0.4 + 0.5 * glow } else { 0.4 };
+        draw_circle(b.c.x, b.c.y, b.r, Color::new(0.6, 0.7, 1.0, if pulse { 0.12 + 0.12 * glow } else { 0.12 }));
+        draw_circle_lines(b.c.x, b.c.y, b.r, 2.0, Color::new(1.0, 1.0, if pulse { 0.6 } else { 1.0 }, a));
+        draw_text_px_centered(label, b.c.x, b.c.y - 5.0, 2.0, Color::new(1.0, 1.0, 1.0, 0.6 + 0.3 * if pulse { glow } else { 0.0 }), None);
+    }
+}
+
 /// The title's help for touch play: how to fly, the buttons, the crane.
 fn draw_touch_help(t: f32, mode: touch::FireMode) {
     let fire_help = match mode {
@@ -984,12 +999,6 @@ fn draw_touch_help(t: f32, mode: touch::FireMode) {
     let cx = SCREEN_W / 2.0;
     let shadow = Some(Color::new(0.05, 0.03, 0.12, 1.0));
     let col = hud::player_color(0);
-    // see-through FIRE and BOMB buttons where they'll be in the game
-    for (b, label) in [(touch::FIRE, "FIRE"), (touch::BOMB, "BOMB")] {
-        draw_circle(b.c.x, b.c.y, b.r, Color::new(0.6, 0.7, 1.0, 0.12));
-        draw_circle_lines(b.c.x, b.c.y, b.r, 2.0, Color::new(1.0, 1.0, 1.0, 0.4));
-        draw_text_px_centered(label, b.c.x, b.c.y - 5.0, 2.0, Color::new(1.0, 1.0, 1.0, 0.6), None);
-    }
     draw_rectangle(cx - 290.0, 284.0, 580.0, 70.0, Color::new(0.02, 0.02, 0.08, 0.6));
     draw_rectangle_lines(cx - 290.0, 284.0, 580.0, 70.0, 1.0, Color::new(col.r, col.g, col.b, 0.6));
     let note = Color::new(0.8, 0.85, 1.0, 1.0);
