@@ -630,9 +630,10 @@ async fn main() {
                     if autopilot_on {
                         inputs[0] = autopilot(game, level);
                     }
-                    // touch: the heli chases the finger; FIRE, BOMB and the auto crane
+                    // touch: the heli moves with the finger (like a trackpad); FIRE, BOMB and the auto crane
                     if tc.enabled {
-                        if let Some(target) = tc.target() {
+                        let p = &game.players[0];
+                        if let Some(target) = tc.target(vec2(p.x - game.cam_x, p.y)) {
                             inputs[0].mouse = Some(target);
                         }
                         inputs[0].fire |= tc.fire(game.target_ahead(0));
@@ -1003,7 +1004,7 @@ fn draw_touch_help(t: f32, mode: touch::FireMode) {
     draw_rectangle_lines(cx - 290.0, 284.0, 580.0, 70.0, 1.0, Color::new(col.r, col.g, col.b, 0.6));
     let note = Color::new(0.8, 0.85, 1.0, 1.0);
     let gold = Color::new(1.0, 0.9, 0.5, 0.75 + 0.25 * (t * 3.0).sin());
-    draw_text_px_centered("DRAG TO FLY: THE HELI STAYS ABOVE YOUR FINGER", cx, 289.0, 2.0, note, shadow);
+    draw_text_px_centered("DRAG ANYWHERE TO FLY: THE HELI MOVES WITH YOUR FINGER", cx, 289.0, 2.0, note, shadow);
     draw_text_px_centered(fire_help, cx, 305.0, 2.0, note, shadow);
     draw_text_px_centered("CRANE: JUST HOVER LOW OVER PILOTS AND CRATES", cx, 321.0, 2.0, gold, shadow);
     draw_text_px_centered("BACK PAUSES.  KEYBOARD OR PAD: 2 PLAYERS", cx, 337.0, 2.0, note, shadow);

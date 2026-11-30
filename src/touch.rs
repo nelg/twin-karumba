@@ -1,8 +1,8 @@
 //! Touch controls for phones and tablets (the Android build).
 //!
-//! - One finger anywhere on the screen steers: the heli flies to a point a little
-//!   above the fingertip (like the mouse mode), so the finger doesn't hide it.
-//!   Lift the finger and the heli hovers.
+//! - One finger anywhere on the screen steers like a trackpad: the heli moves by
+//!   as much as the finger drags, from wherever it was, so the finger never has
+//!   to cover it. Lift the finger and the heli hovers.
 //! - FIRE and BOMB are see-through buttons stacked on the right (FIRE lower, BOMB
 //!   above and a little in, along the thumb's arc), so the left hand steers.
 //! - The crane works by itself: hover over a pilot, crate or fuel tank for a moment.
@@ -19,8 +19,6 @@ use crate::level::{SCREEN_H, SCREEN_W};
 use crate::pixel::draw_text_px_centered;
 use macroquad::prelude::*;
 
-/// How far above the fingertip the heli flies (art px; about 1 cm on a phone).
-pub const FINGER_LIFT: f32 = 64.0;
 /// A touch on FIRE shorter than this is a tap (switches auto-fire), not a hold.
 const TAP_S: f32 = 0.25;
 
@@ -80,6 +78,10 @@ pub struct Touch {
     steer: Option<u64>,
     /// where the steering finger is (art px)
     pub finger: Option<Vec2>,
+    /// where the heli is being steered to (art px, screen space), while steering
+    aim: Option<Vec2>,
+    /// how far the steering finger moved this frame
+    drag: Vec2,
     fire_touch: Option<(u64, f32)>,
     bomb_touch: Option<u64>,
     /// time left on a quick tap's press (see PRESS_MIN_S)
@@ -117,6 +119,8 @@ impl Touch {
             firing: mode == FireMode::Auto,
             steer: None,
             finger: None,
+            aim: None,
+            drag: Vec2::ZERO,
             fire_touch: None,
             bomb_touch: None,
             fire_pulse: 0.0,
@@ -182,6 +186,7 @@ impl Touch {
         self.taps.clear();
         self.pause_tap = false;
         self.fire_tap = false;
+        self.drag = Vec2::ZERO;
         self.fire_down = false;
         self.bomb_down = false;
         if !self.enabled {
@@ -229,6 +234,9 @@ impl Touch {
             }
             if self.steer == Some(f.id) {
                 if live {
+                    if let Some(old) = self.finger {
+                        self.drag += f.pos - old;
+                    }
                     self.finger = Some(f.pos);
                 } else {
                     self.steer = None;
@@ -269,8 +277,19 @@ impl Touch {
     }
 
     /// Where the heli should fly (art px, screen space), while a finger steers.
-    pub fn target(&self) -> Option<Vec2> {
-        self.finger.map(|f| f - vec2(0.0, FINGER_LIFT))
+    /// `heli`: where it is now (screen space); a new drag starts from there.
+    /// Call once a frame.
+    pub fn target(&mut self, heli: Vec2) -> Option<Vec2> {
+        if self.finger.is_none() {
+            self.aim = None;
+            return None;
+        }
+        let a = self.aim.unwrap_or(heli) + self.drag;
+        self.drag = Vec2::ZERO;
+        // kept on screen, so dragging back answers at once
+        let a = vec2(a.x.clamp(0.0, SCREEN_W), a.y.clamp(HUD_H, SCREEN_H));
+        self.aim = Some(a);
+        Some(a)
     }
 
     /// Guns firing this frame. `target_ahead`: something to shoot on screen ahead.
