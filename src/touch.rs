@@ -40,18 +40,28 @@ pub enum FireMode {
 pub struct Button {
     pub c: Vec2,
     pub r: f32,
+    /// Extra touch area out to the screen edge: x from `.0` rightwards, y from
+    /// `.1` to `.2` (art px). Empty for the pause button.
+    zone: (f32, f32, f32),
 }
 
 impl Button {
-    /// The touch area is a bit bigger than the drawn circle.
+    /// The touch area: a bit bigger than the drawn circle, plus its zone, so a
+    /// thumb pressed into the corner still counts.
     pub fn hit(&self, p: Vec2) -> bool {
-        p.distance(self.c) < self.r * 1.25
+        let (x0, y0, y1) = self.zone;
+        p.distance(self.c) < self.r * 1.25 || (p.x >= x0 && p.y >= y0 && p.y < y1)
     }
 }
 
-pub const FIRE: Button = Button { c: Vec2::new(SCREEN_W - 80.0, SCREEN_H - 80.0), r: 56.0 };
-pub const BOMB: Button = Button { c: Vec2::new(SCREEN_W - 122.0, SCREEN_H - 208.0), r: 46.0 };
-pub const PAUSE: Button = Button { c: Vec2::new(SCREEN_W - 26.0, HUD_H + 26.0), r: 15.0 };
+/// Where the FIRE corner zone ends and BOMB's begins (art px), halfway between them.
+const SPLIT_Y: f32 = 390.0;
+pub const FIRE: Button = Button { c: Vec2::new(SCREEN_W - 80.0, SCREEN_H - 80.0), r: 56.0, zone: (SCREEN_W - 150.0, SPLIT_Y, f32::MAX) };
+pub const BOMB: Button = Button { c: Vec2::new(SCREEN_W - 122.0, SCREEN_H - 208.0), r: 46.0, zone: (SCREEN_W - 180.0, SCREEN_H - 266.0, SPLIT_Y) };
+pub const PAUSE: Button = Button { c: Vec2::new(SCREEN_W - 26.0, HUD_H + 26.0), r: 15.0, zone: (f32::MAX, 0.0, 0.0) };
+/// A quick tap on FIRE or BOMB keeps it pressed at least this long (s), so the
+/// game sees it even if the tap starts and ends between two frames.
+const PRESS_MIN_S: f32 = 0.12;
 
 struct Finger {
     id: u64,
@@ -71,6 +81,13 @@ pub struct Touch {
     /// where the steering finger is (art px)
     pub finger: Option<Vec2>,
     fire_touch: Option<(u64, f32)>,
+    bomb_touch: Option<u64>,
+    /// time left on a quick tap's press (see PRESS_MIN_S)
+    fire_pulse: f32,
+    bomb_pulse: f32,
+    /// fingers down last frame: anything else is a new touch
+    seen: Vec<u64>,
+    test_id: u64,
     pub fire_down: bool,
     pub bomb_down: bool,
     /// new touches this frame that weren't on a play button (art px)
@@ -101,6 +118,11 @@ impl Touch {
             steer: None,
             finger: None,
             fire_touch: None,
+            bomb_touch: None,
+            fire_pulse: 0.0,
+            bomb_pulse: 0.0,
+            seen: Vec::new(),
+            test_id: 9000,
             fire_down: false,
             bomb_down: false,
             taps: Vec::new(),
@@ -143,7 +165,8 @@ impl Touch {
             }
             if let Some(i) = self.test_taps.iter().position(|(t, _)| self.clock >= *t) {
                 let (_, pos) = self.test_taps.remove(i);
-                out.push(Finger { id: 9000 + i as u64, pos, phase: TouchPhase::Started });
+                self.test_id += 1;
+                out.push(Finger { id: self.test_id, pos, phase: TouchPhase::Started });
             }
         }
         out
@@ -168,20 +191,33 @@ impl Touch {
             self.steer = None;
             self.finger = None;
             self.fire_touch = None;
+            self.bomb_touch = None;
+            self.fire_pulse = 0.0;
+            self.bomb_pulse = 0.0;
         }
         self.clock += dt;
+        self.fire_pulse -= dt;
+        self.bomb_pulse -= dt;
         let fingers = self.fingers(to_art);
         if let Some((_, t)) = &mut self.fire_touch {
             *t += dt;
         }
+        // A finger we didn't have last frame is new, whatever its phase says: a
+        // quick tap can start and end between two frames and arrive only as "Ended".
+        let seen = std::mem::take(&mut self.seen);
         for f in &fingers {
             let live = !matches!(f.phase, TouchPhase::Ended | TouchPhase::Cancelled);
-            if f.phase == TouchPhase::Started {
+            if live {
+                self.seen.push(f.id);
+            }
+            if !seen.contains(&f.id) {
                 if playing && FIRE.hit(f.pos) {
                     self.fire_touch = Some((f.id, 0.0));
                     self.fire_tap = true;
+                    self.fire_pulse = PRESS_MIN_S;
                 } else if playing && BOMB.hit(f.pos) {
-                    // held below
+                    self.bomb_touch = Some(f.id);
+                    self.bomb_pulse = PRESS_MIN_S;
                 } else if playing && PAUSE.hit(f.pos) {
                     self.pause_tap = true;
                 } else {
@@ -200,9 +236,13 @@ impl Touch {
                 }
                 continue; // the steering finger never presses the buttons
             }
+            // a thumb that started on a button holds it until lifted, even if it slides off
             if playing && live {
-                self.fire_down |= FIRE.hit(f.pos) && self.fire_touch.is_some_and(|(id, _)| id == f.id);
-                self.bomb_down |= BOMB.hit(f.pos);
+                self.fire_down |= self.fire_touch.is_some_and(|(id, _)| id == f.id);
+                self.bomb_down |= self.bomb_touch == Some(f.id);
+            }
+            if !live && self.bomb_touch == Some(f.id) {
+                self.bomb_touch = None;
             }
             if !live && self.fire_touch.is_some_and(|(id, _)| id == f.id) {
                 let (_, held) = self.fire_touch.take().unwrap();
@@ -218,6 +258,14 @@ impl Touch {
                 self.finger = None;
             }
         }
+        if self.fire_touch.is_some_and(|(id, _)| !fingers.iter().any(|f| f.id == id)) {
+            self.fire_touch = None;
+        }
+        if self.bomb_touch.is_some_and(|id| !fingers.iter().any(|f| f.id == id)) {
+            self.bomb_touch = None;
+        }
+        self.fire_down |= self.fire_pulse > 0.0;
+        self.bomb_down |= self.bomb_pulse > 0.0;
     }
 
     /// Where the heli should fly (art px, screen space), while a finger steers.
