@@ -917,6 +917,7 @@ dependencies = [
  "cpal",
  "libloading",
  "macroquad",
+ "ndk",
  "serde_json",
 ]
 

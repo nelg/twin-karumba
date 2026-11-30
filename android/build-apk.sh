@@ -52,7 +52,7 @@ ACT="$W/src/${PKG//.//}/MainActivity.java"
 sed -e "s/TARGET_PACKAGE_NAME/$PKG/" \
     -e "s/LIBRARY_NAME/$LIB/" \
     -e 's|//% MAIN_ACTIVITY_BODY|static native void tkSetPaused(boolean paused);|' \
-    -e 's|//% MAIN_ACTIVITY_ON_CREATE|TkPad.immersive(this);|' \
+    -e 's|//% MAIN_ACTIVITY_ON_CREATE|TkPad.immersive(this); TkPad.saveDeviceName(this);|' \
     -e 's|//% MAIN_ACTIVITY_ON_PAUSE|tkSetPaused(true);|' \
     -e 's|//% MAIN_ACTIVITY_ON_RESUME|tkSetPaused(false); TkPad.immersive(this);|' \
     -e 's|setOnKeyListener(this);|setOnKeyListener(this); setOnGenericMotionListener(new TkPad());|' \
@@ -61,7 +61,7 @@ sed -e "s/TARGET_PACKAGE_NAME/$PKG/" \
     -e 's|^[[:space:]]*//%.*$||' \
     "$MQ/java/MainActivity.java" > "$ACT"
 # every hook must have landed, or the miniquad Java changed under us
-for want in tkSetPaused TkPad.immersive TkPad.remap 'new TkPad()' "package $PKG" "loadLibrary(\"$LIB\")"; do
+for want in tkSetPaused TkPad.immersive TkPad.saveDeviceName TkPad.remap 'new TkPad()' "package $PKG" "loadLibrary(\"$LIB\")"; do
   grep -qF "$want" "$ACT" || { echo "MainActivity.java: '$want' not patched in"; exit 1; }
 done
 if grep -q 'super.onBackPressed' "$ACT"; then echo "MainActivity.java: onBackPressed not patched"; exit 1; fi

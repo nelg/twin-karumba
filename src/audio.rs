@@ -5,7 +5,8 @@
 //! - Linux: PulseAudio (this is what PipeWire desktops provide through pipewire-pulse),
 //!   or ALSA directly if no Pulse/PipeWire server is running. Both libraries are
 //!   opened at run time (`libloading`), so the game still starts, silently, without them.
-//! - Windows, macOS and Android: the `cpal` crate (WASAPI / CoreAudio / AAudio).
+//! - Windows and macOS: the `cpal` crate (WASAPI / CoreAudio).
+//! - Android: AAudio directly (audio/android.rs).
 //!
 //! Rust note: the mixer state lives in an `Arc<Mutex<..>>`. `Arc` is a shared,
 //! reference-counted pointer that can cross threads; `Mutex` makes sure only one
@@ -274,10 +275,25 @@ fn mix_thread(state: Arc<Mutex<State>>, mut out: Output) {
 
 // ---------------------------------------------------------------- outputs
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod native;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use native::Output;
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+use android::Output;
+
+/// Android: what the sound output is doing, for the title screen ("" elsewhere).
+pub fn status() -> String {
+    #[cfg(target_os = "android")]
+    {
+        return android::STATUS.lock().map(|s| s.clone()).unwrap_or_default();
+    }
+    #[cfg(not(target_os = "android"))]
+    String::new()
+}
 
 #[cfg(target_os = "linux")]
 use linux::Output;

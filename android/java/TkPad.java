@@ -2,6 +2,7 @@ package nz.ogilvie.twinkarumba;
 
 import android.app.Activity;
 import android.os.Build;
+import android.provider.Settings;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -47,6 +48,25 @@ class TkPad implements View.OnGenericMotionListener {
                 return KeyEvent.KEYCODE_P;
             default:
                 return keyCode;
+        }
+    }
+
+    // The phone's name ("Glen's Pixel") for the high-score board, which takes the
+    // owner's name from it, so nobody has to type on the phone's keyboard.
+    static void saveDeviceName(Activity a) {
+        String name = null;
+        try {
+            if (Build.VERSION.SDK_INT >= 25) {
+                name = Settings.Global.getString(a.getContentResolver(), Settings.Global.DEVICE_NAME);
+            }
+            if (name == null) {
+                name = Settings.Secure.getString(a.getContentResolver(), "bluetooth_name");
+            }
+            java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(a.getFilesDir(), "device-name.txt"));
+            out.write((name == null ? "" : name).getBytes("UTF-8"));
+            out.close();
+        } catch (Exception e) {
+            // no name: the board says PILOT
         }
     }
 

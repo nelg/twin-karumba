@@ -282,10 +282,15 @@ impl Pad {
     }
 
     pub fn draw(&self, edge: Color) {
+        self.draw_sized(edge, 2.0);
+    }
+
+    /// `size`: the label's text size (the 5x5 font, so the text is 5 x size px tall).
+    pub fn draw_sized(&self, edge: Color, size: f32) {
         let r = self.r;
         draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.05, 0.05, 0.14, 0.9));
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, edge);
-        draw_text_px_centered(&self.label, r.x + r.w / 2.0, r.y + r.h / 2.0 - 5.0, 2.0, WHITE, None);
+        draw_text_px_centered(&self.label, r.x + r.w / 2.0, r.y + r.h / 2.0 - 2.5 * size, size, WHITE, None);
     }
 }
 
@@ -300,12 +305,13 @@ pub fn pause_pads(sound_on: bool, crt_on: bool) -> [Pad; 4] {
     ]
 }
 
-/// The number pad for the level code: 1-9, DEL, 0, OK.
+/// The level code screen (touch): the code boxes big at the top, the keys below,
+/// covering the whole screen. Keys: 1-9, DEL, 0, OK.
 pub fn number_pads() -> Vec<Pad> {
     let labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "DEL", "0", "OK"];
-    let (w, h, gap) = (70.0, 40.0, 8.0);
+    let (w, h, gap) = (150.0, 70.0, 12.0);
     let x0 = SCREEN_W / 2.0 - (3.0 * w + 2.0 * gap) / 2.0;
-    let y0 = 290.0;
+    let y0 = 206.0;
     labels
         .iter()
         .enumerate()
@@ -313,9 +319,26 @@ pub fn number_pads() -> Vec<Pad> {
         .collect()
 }
 
-/// The area the number pad covers (taps outside it close the pad).
-pub fn number_pad_area() -> Rect {
-    let p = number_pads();
-    let (a, b) = (p[0].r, p[11].r);
-    Rect::new(a.x - 10.0, a.y - 10.0, b.x + b.w - a.x + 20.0, b.y + b.h - a.y + 20.0)
+/// Draws the level code screen: `code` typed so far, `t` for the cursor blink.
+pub fn draw_code_screen(code: &str, t: f32) {
+    let cx = SCREEN_W / 2.0;
+    draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.02, 0.02, 0.08, 1.0));
+    let gold = Color::new(1.0, 0.9, 0.5, 1.0);
+    draw_text_px_centered("LEVEL CODE", cx, 24.0, 4.0, gold, Some(Color::new(0.1, 0.03, 0.1, 1.0)));
+    let (bw, bh, gap) = (70.0, 90.0, 16.0);
+    let x0 = cx - (4.0 * bw + 3.0 * gap) / 2.0;
+    for k in 0..4 {
+        let x = x0 + k as f32 * (bw + gap);
+        let y = 74.0;
+        draw_rectangle(x, y, bw, bh, Color::new(0.06, 0.05, 0.14, 1.0));
+        draw_rectangle_lines(x, y, bw, bh, 2.0, gold);
+        if let Some(ch) = code.chars().nth(k) {
+            draw_text_px_centered(&ch.to_string(), x + bw / 2.0 + 1.0, y + bh / 2.0 - 25.0, 10.0, WHITE, None);
+        } else if k == code.len() && ((t * 3.0) as i32) % 2 == 0 {
+            draw_rectangle(x + 15.0, y + bh - 16.0, bw - 30.0, 5.0, WHITE);
+        }
+    }
+    for pd in number_pads() {
+        pd.draw_sized(Color::new(0.5, 0.5, 0.7, 1.0), 4.0);
+    }
 }

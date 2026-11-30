@@ -916,10 +916,16 @@ impl Game {
         }
 
         // ---- forced scroll ----
-        let any_back = self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && i.mx < -0.3);
+        // how hard each player pushes left/right: keys, or where the mouse / finger target is
+        let cam = self.cam_x;
+        let push = |p: &Player, i: &Input| match i.mouse {
+            Some(m) => ((m.x + cam - p.x) / 40.0).clamp(-1.0, 1.0),
+            None => i.mx,
+        };
+        let any_back = self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && push(p, i) < -0.3);
         // pushing forward against the right-hand limit hurries the scroll along (low on fuel?)
         let fwd_x = self.cam_x + SCREEN_W * self.cfg.forward_limit - 8.0;
-        let hurry = !self.held && self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && !p.falling && i.mx > 0.3 && p.x >= fwd_x);
+        let hurry = !self.held && self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && !p.falling && push(p, i) > 0.3 && p.x >= fwd_x);
         let target = if any_back { self.cfg.scroll_slow_back } else if hurry { self.cfg.scroll_hurry } else { 1.0 };
         let rate = (1.0 - self.cfg.scroll_slow_back) / self.cfg.scroll_recover_s.max(0.01);
         self.scroll_mul += (target - self.scroll_mul).clamp(-rate * dt, rate * dt);

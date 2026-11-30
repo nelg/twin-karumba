@@ -145,9 +145,27 @@ fn start_game(cfg: &tuning::Cfg, levels: &[Level], lvl: usize, two: bool, hiscor
 }
 
 /// When the game is over: name entry for anyone on the board, else straight to the board.
-fn after_game(game: &Game, table: &scores::Table) -> Screen {
+/// `auto_name`: no typing (a phone with no keyboard): scores go on the board under
+/// this name (player 2 as "PLAYER 2") and the name entry is skipped.
+fn after_game(game: &Game, table: &mut scores::Table, auto_name: Option<String>) -> Screen {
     let mut queue: Vec<(usize, i32)> = game.players.iter().filter(|p| p.joined && table.qualifies(p.score)).map(|p| (p.id, p.score)).collect();
     queue.sort_by(|a, b| b.1.cmp(&a.1));
+    if let Some(me) = auto_name {
+        let mut marks: Vec<usize> = Vec::new();
+        for (who, score) in queue {
+            let name = if who == 0 { me.clone() } else { "PLAYER 2".to_string() };
+            if let Some(at) = table.insert(score, &name) {
+                for m in marks.iter_mut() {
+                    if *m >= at {
+                        *m += 1;
+                    }
+                }
+                marks.push(at);
+            }
+        }
+        table.save(&save_path("hiscores.txt"));
+        return Screen::Board { t: 0.0, marks };
+    }
     while get_char_pressed().is_some() {} // forget keys typed while playing
     if queue.is_empty() { Screen::Board { t: 0.0, marks: Vec::new() } } else { Screen::Name { queue, name: String::new(), t: 0.0, marks: Vec::new() } }
 }
@@ -319,6 +337,7 @@ async fn main() {
     let mut mouse_mode = false;
     // touch controls (Android, or TK_TOUCH=1 for testing); `numpad`: the level code pad is open
     let mut tc = touch::Touch::new();
+    let fill = cfg!(target_os = "android") || std::env::var("TK_FILL").is_ok();
     let mut numpad = false;
     let mut title_cam = 0.0f32;
     let mut show = title::Show::new();
@@ -374,11 +393,18 @@ async fn main() {
 
         // mouse position in art px
         let (sw, sh) = (screen_width(), screen_height());
-        let scale = (sw / SCREEN_W).min(sh / SCREEN_H);
-        let (ox, oy) = ((sw - SCREEN_W * scale) / 2.0, (sh - SCREEN_H * scale) / 2.0);
+        // phones (and TK_FILL=1): stretch to fill the whole screen; otherwise keep 16:9
+        // with black bars
+        let (scale_x, scale_y) = if fill {
+            (sw / SCREEN_W, sh / SCREEN_H)
+        } else {
+            let k = (sw / SCREEN_W).min(sh / SCREEN_H);
+            (k, k)
+        };
+        let (ox, oy) = ((sw - SCREEN_W * scale_x) / 2.0, (sh - SCREEN_H * scale_y) / 2.0);
         let (mx, my) = mouse_position();
-        let mouse_art = vec2((mx - ox) / scale, (my - oy) / scale);
-        let to_art = |p: Vec2| vec2((p.x - ox) / scale, (p.y - oy) / scale);
+        let mouse_art = vec2((mx - ox) / scale_x, (my - oy) / scale_y);
+        let to_art = |p: Vec2| vec2((p.x - ox) / scale_x, (p.y - oy) / scale_y);
         tc.update(&to_art, matches!(&screen, Screen::Play { paused: false, .. }), dt);
         // Android's Back button: pauses the game (again: back to the title)
         let back = is_key_pressed(KeyCode::Back);
@@ -408,7 +434,7 @@ async fn main() {
                 let mut pad_del = false;
                 let mut touch_start = false;
                 if numpad {
-                    if let Some(&tap) = tc.taps.first() {
+                    if !tc.taps.is_empty() {
                         for pd in touch::number_pads() {
                             if pd.hit(&tc.taps) {
                                 match pd.label.as_str() {
@@ -417,10 +443,6 @@ async fn main() {
                                     d => pad_digit = d.parse().ok(),
                                 }
                             }
-                        }
-                        if !touch::number_pad_area().contains(tap) && !title_row(tap).is_some_and(|r| r == 2) {
-                            numpad = false;
-                            *sel = 0;
                         }
                     }
                 } else if let Some(&tap) = tc.taps.first() {
@@ -634,8 +656,8 @@ async fn main() {
                     game.play_sounds(&mut sfx);
                     hiscore = hiscore.max(game.hiscore);
                     match game.phase {
-                        Phase::Clear(t) if t > 8.0 => next = Some(after_game(game, &table)),
-                        Phase::Over(t) if t > 4.0 => next = Some(after_game(game, &table)),
+                        Phase::Clear(t) if t > 8.0 => next = Some(after_game(game, &mut table, auto_name(&tc))),
+                        Phase::Over(t) if t > 4.0 => next = Some(after_game(game, &mut table, auto_name(&tc))),
                         // level 1 done: the code is showing; fire (or a few seconds) goes on to level 2
                         Phase::Landing(_) if game.code_t > 8.0 || (game.code_t > 1.8 && fire_now) => {
                             if *lvl + 1 < levels.len() {
@@ -644,7 +666,7 @@ async fn main() {
                                 next = Some(start_game(&cfg, &levels, *lvl + 1, game.players[1].joined, hiscore, Some(carry)));
                             } else {
                                 // the last level so far: on to the high scores
-                                next = Some(after_game(game, &table));
+                                next = Some(after_game(game, &mut table, auto_name(&tc)));
                             }
                         }
                         _ => {}
@@ -748,12 +770,12 @@ async fn main() {
             Screen::Title { sel, t, code, bad, start_level } => {
                 draw_title(*sel, *t, hiscore, &sprites, &logo, mouse_mode, crt_on, code, *bad, *start_level, &tc);
                 if numpad {
-                    let a = touch::number_pad_area();
-                    draw_rectangle(a.x, a.y, a.w, a.h, Color::new(0.02, 0.02, 0.08, 1.0));
-                    draw_rectangle_lines(a.x, a.y, a.w, a.h, 2.0, Color::new(1.0, 0.9, 0.5, 1.0));
-                    for pd in touch::number_pads() {
-                        pd.draw(Color::new(0.5, 0.5, 0.7, 1.0));
-                    }
+                    touch::draw_code_screen(code, *t);
+                }
+                // Android: say so on the title if the sound didn't start
+                let snd = audio::status();
+                if !snd.is_empty() && !snd.starts_with("AAUDIO") {
+                    draw_text_px_centered(&snd.to_uppercase(), SCREEN_W / 2.0, SCREEN_H - 14.0, 1.0, Color::new(1.0, 0.5, 0.5, 1.0), None);
                 }
             }
             Screen::Name { queue, name, t, .. } => {
@@ -770,7 +792,7 @@ async fn main() {
         clear_background(BLACK);
         gl_use_material(&crt);
         crt.set_uniform("crt", if crt_on { 1.0f32 } else { 0.0f32 });
-        draw_texture_ex(&rt.texture, ox, oy, WHITE, DrawTextureParams { dest_size: Some(vec2(SCREEN_W * scale, SCREEN_H * scale)), ..Default::default() });
+        draw_texture_ex(&rt.texture, ox, oy, WHITE, DrawTextureParams { dest_size: Some(vec2(SCREEN_W * scale_x, SCREEN_H * scale_y)), ..Default::default() });
         gl_use_default_material();
 
         // automated screenshots
@@ -796,6 +818,31 @@ async fn main() {
         next_frame().await;
     }
     table.save(&save_path("hiscores.txt"));
+}
+
+/// The name for the high scores when there's nothing to type with (a phone with
+/// no keyboard): the owner's name from the phone's device name ("Glen's Pixel"
+/// gives GLEN), else PILOT. None when a keyboard is there: then the player types.
+fn auto_name(tc: &touch::Touch) -> Option<String> {
+    if !tc.enabled || tc.keyboard_seen {
+        return None;
+    }
+    // MainActivity writes the phone's device name here when the app starts
+    let device = std::fs::read_to_string(save_path("device-name.txt")).unwrap_or_default();
+    Some(owner_from_device_name(&device))
+}
+
+fn owner_from_device_name(device: &str) -> String {
+    let device = device.trim().replace('\u{2019}', "'");
+    let owner = device.split_once("'s ").or_else(|| device.split_once("' ")).map(|(a, _)| a).unwrap_or("");
+    let name: String = owner
+        .to_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-' || *c == '.')
+        .take(scores::MAX_NAME)
+        .collect();
+    let name = name.trim().to_string();
+    if name.is_empty() { "PILOT".to_string() } else { name }
 }
 
 /// The title menu rows (art px): which row a tap is on, if any.
