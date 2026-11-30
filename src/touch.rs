@@ -56,6 +56,8 @@ impl Button {
 const SPLIT_Y: f32 = 390.0;
 pub const FIRE: Button = Button { c: Vec2::new(SCREEN_W - 80.0, SCREEN_H - 80.0), r: 56.0, zone: (SCREEN_W - 150.0, SPLIT_Y, f32::MAX) };
 pub const BOMB: Button = Button { c: Vec2::new(SCREEN_W - 122.0, SCREEN_H - 208.0), r: 46.0, zone: (SCREEN_W - 180.0, SCREEN_H - 266.0, SPLIT_Y) };
+/// Title screen, phones only: leave the game. Top right, reaching into the corner.
+pub const QUIT: Button = Button { c: Vec2::new(SCREEN_W - 26.0, 26.0), r: 16.0, zone: (SCREEN_W - 52.0, 0.0, 52.0) };
 pub const PAUSE: Button = Button { c: Vec2::new(SCREEN_W - 26.0, HUD_H + 26.0), r: 15.0, zone: (f32::MAX, 0.0, 0.0) };
 /// A quick tap on FIRE or BOMB keeps it pressed at least this long (s), so the
 /// game sees it even if the tap starts and ends between two frames.
@@ -408,4 +410,16 @@ pub fn draw_code_screen(code: &str, t: f32) {
     for pd in number_pads() {
         pd.draw_sized(Color::new(0.5, 0.5, 0.7, 1.0), 4.0);
     }
+}
+
+/// The title's QUIT button: a ring with a cross, "QUIT" under it.
+pub fn draw_quit() {
+    let p = QUIT.c;
+    let ink = Color::new(1.0, 1.0, 1.0, 0.55);
+    draw_circle(p.x, p.y, QUIT.r, Color::new(0.0, 0.0, 0.1, 0.35));
+    draw_circle_lines(p.x, p.y, QUIT.r, 1.5, ink);
+    let d = 6.0;
+    draw_line(p.x - d, p.y - d, p.x + d, p.y + d, 3.0, ink);
+    draw_line(p.x - d, p.y + d, p.x + d, p.y - d, 3.0, ink);
+    draw_text_px_centered("QUIT", p.x, p.y + QUIT.r + 4.0, 1.0, ink, None);
 }

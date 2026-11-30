@@ -433,6 +433,7 @@ async fn main() {
                 let mut pad_digit: Option<u8> = None;
                 let mut pad_del = false;
                 let mut touch_start = false;
+                let mut quit_tap = false;
                 if numpad {
                     if !tc.taps.is_empty() {
                         for pd in touch::number_pads() {
@@ -447,7 +448,9 @@ async fn main() {
                     }
                 } else if let Some(&tap) = tc.taps.first() {
                     // only the FIRE button starts; menu rows just select
-                    if touch::FIRE.hit(tap) {
+                    if touch::QUIT.hit(tap) {
+                        quit_tap = true;
+                    } else if touch::FIRE.hit(tap) {
                         if *sel == 2 {
                             *sel = 0;
                         }
@@ -519,12 +522,15 @@ async fn main() {
                 if is_key_pressed(KeyCode::Escape) {
                     break;
                 }
-                if back {
+                if quit_tap && !cfg!(target_os = "android") {
+                    break; // desktop touch testing: like Esc
+                }
+                if back || quit_tap {
                     if numpad {
                         numpad = false;
                         *sel = 0;
                     } else if cfg!(target_os = "android") {
-                        // Back on the title leaves the game
+                        // Back or QUIT on the title leaves the game
                         table.save(&save_path("hiscores.txt"));
                         std::process::exit(0);
                     }
@@ -772,6 +778,7 @@ async fn main() {
                 draw_title(*sel, *t, hiscore, &sprites, &logo, mouse_mode, crt_on, code, *bad, *start_level, &tc);
                 if tc.enabled && !numpad {
                     draw_touch_buttons(*t); // on top of the key boxes
+                    touch::draw_quit();
                 }
                 if numpad {
                     touch::draw_code_screen(code, *t);
