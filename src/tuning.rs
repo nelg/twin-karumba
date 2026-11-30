@@ -58,6 +58,8 @@ pub struct Cfg {
     pub forward_limit: f32,
     pub scroll_slow_back: f32,
     pub scroll_recover_s: f32,
+    /// scroll speed while a player pushes forward at the right-hand limit (hurry up)
+    pub scroll_hurry: f32,
     pub tilt_deg: f32,
     pub fuel_tank_s: f32,
     pub fuel_depot: f32,
@@ -192,6 +194,7 @@ impl Cfg {
             forward_limit: t.f("player.flight.forward_limit_screen_frac", 0.75),
             scroll_slow_back: t.f("player.flight.scroll_slow_when_back", 0.6),
             scroll_recover_s: t.f("player.flight.scroll_recover_s", 0.3),
+            scroll_hurry: t.f("player.flight.scroll_hurry", 1.8),
             tilt_deg: t.f("player.flight.tilt_deg", 7.0),
             fuel_tank_s: t.f("player.flight.fuel_full_tank_s", 45.0),
             fuel_depot: t.f("player.flight.fuel_depot_refill", 0.25),

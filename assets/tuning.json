@@ -56,6 +56,7 @@
    "back_limit": "left screen edge, never leaves the screen",
    "scroll_slow_when_back": 0.6,
    "scroll_recover_s": 0.3,
+   "scroll_hurry": 1.8,
    "tilt_deg": 7,
    "speed_x": 260,
    "speed_y": 240,

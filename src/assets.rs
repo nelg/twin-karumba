@@ -145,6 +145,8 @@ pub struct Sprites {
     pub lightning: [Sheet; 4],
     pub overcast: Sheet,
     pub clouds: [Sheet; 5],
+    /// thin wispy clouds (the soft ends of the overcast)
+    pub wisps: [Sheet; 4],
     pub fighter_glow: Sheet, // 4 charge steps, drawn additively on the nose
     pub whirler: Sheet,
     pub balloon: Sheet,
@@ -252,6 +254,11 @@ impl Sprites {
             overcast: s("clouds/overcast-1000", 1000.0, 175.0),
             clouds: [0, 1, 2, 3, 4].map(|k| {
                 let t = texture(&format!("sprites/clouds/cloud-{k}.png"));
+                let (w, h) = (t.width(), t.height());
+                Sheet::from_tex(t, w, h)
+            }),
+            wisps: [0, 1, 2, 3].map(|k| {
+                let t = texture(&format!("sprites/clouds/cloud-wispy-{k}.png"));
                 let (w, h) = (t.width(), t.height());
                 Sheet::from_tex(t, w, h)
             }),
