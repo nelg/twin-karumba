@@ -514,6 +514,8 @@ pub struct Game {
     /// radio message on screen: [who, line 1, line 2] and time shown; next `!` to play
     pub radio: Option<([String; 3], f32)>,
     pub radio_next: usize,
+    /// players tucked inside the overcast or a thundercloud: enemies can't see them
+    pub hidden: [bool; 2],
     pub code_t: f32, // > 0 while the level 2 code is on show
     pub debug_bank: bool, // F4: blow up the laser bank (testing)
     pub cam_x: f32,
@@ -626,6 +628,7 @@ impl Game {
             overcast: overcast_runs(level),
             radio: None,
             radio_next: 0,
+            hidden: [false; 2],
             code_t: 0.0,
             debug_bank: false,
             cam_x: 0.0,
@@ -668,8 +671,6 @@ impl Game {
         if level_no >= 2 && g.pads.len() >= 4 && g.checkpoint == 0 {
             // level 2 starts on the airbase pads: full fuel, shield, 3 lives, green laser
             g.phase = Phase::Takeoff(0.0);
-            // the escort's farewell on the radio as they peel off
-            g.radio = level.radio_takeoff.clone().map(|m| (m, -TAKEOFF_S));
             g.message = None;
             for i in 0..2 {
                 let pad = g.pads[2 + i];
@@ -835,11 +836,21 @@ impl Game {
         (self.current_section(), self.sections.len())
     }
 
+    /// Is player i deep enough inside the overcast or a thundercloud to be out of sight?
+    fn in_cloud(&self, i: usize) -> bool {
+        let p = &self.players[i];
+        if !p.alive {
+            return false;
+        }
+        self.overcast.iter().any(|&(x0, x1, under)| p.x > x0 + OVERCAST_EDGE * 0.5 && p.x < x1 - OVERCAST_EDGE * 0.5 && p.y < under - 28.0)
+            || self.storms.iter().any(|st| (p.x - st.x).abs() < 280.0 && (p.y - (st.y + 20.0)).abs() < 95.0)
+    }
+
     fn nearest_player(&self, x: f32, y: f32) -> Option<usize> {
         let mut best = None;
         let mut bd = f32::MAX;
         for p in &self.players {
-            if p.alive && !p.falling {
+            if p.alive && !p.falling && !self.hidden[p.id] {
                 let d = (p.x - x).powi(2) + (p.y - y).powi(2);
                 if d < bd {
                     bd = d;
@@ -906,7 +917,10 @@ impl Game {
 
         // ---- forced scroll ----
         let any_back = self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && i.mx < -0.3);
-        let target = if any_back { self.cfg.scroll_slow_back } else { 1.0 };
+        // pushing forward against the right-hand limit hurries the scroll along (low on fuel?)
+        let fwd_x = self.cam_x + SCREEN_W * self.cfg.forward_limit - 8.0;
+        let hurry = !self.held && self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && !p.falling && i.mx > 0.3 && p.x >= fwd_x);
+        let target = if any_back { self.cfg.scroll_slow_back } else if hurry { self.cfg.scroll_hurry } else { 1.0 };
         let rate = (1.0 - self.cfg.scroll_slow_back) / self.cfg.scroll_recover_s.max(0.01);
         self.scroll_mul += (target - self.scroll_mul).clamp(-rate * dt, rate * dt);
         let hoisting = self.players.iter().any(|p| p.hoist.is_some());
@@ -958,6 +972,7 @@ impl Game {
         }
 
         self.spawn(level);
+        self.hidden = [self.in_cloud(0), self.in_cloud(1)];
         self.update_swarms(dt);
         self.update_enemies(level, dt);
         self.update_air(level, dt);
@@ -1509,7 +1524,7 @@ impl Game {
     fn update_swarms(&mut self, dt: f32) {
         let cfg = &self.cfg;
         let cam = self.cam_x;
-        let players: Vec<(f32, f32, bool)> = self.players.iter().map(|p| (p.x, p.y, p.alive)).collect();
+        let players: Vec<(f32, f32, bool)> = self.players.iter().map(|p| (p.x, p.y, p.alive && !self.hidden[p.id])).collect();
         for s in &mut self.swarms {
             if s.kind != Kind::Whirler {
                 s.ut += dt; // the new kinds fly a fixed pattern (see swarm_pos)
@@ -1533,8 +1548,11 @@ impl Game {
             } else {
                 s.ut += dt;
                 s.cx -= cfg.wh_enter_speed * 0.35 * dt;
-                let ty = players[s.target].1;
-                s.cy += (ty - s.cy).clamp(-cfg.wh_drift * dt, cfg.wh_drift * dt);
+                // a hidden player can't be followed
+                if players[s.target].2 {
+                    let ty = players[s.target].1;
+                    s.cy += (ty - s.cy).clamp(-cfg.wh_drift * dt, cfg.wh_drift * dt);
+                }
             }
         }
     }
@@ -1551,7 +1569,7 @@ impl Game {
         let mut lasers: Vec<(Vec2, Vec2, f32)> = Vec::new();
         let mut telegraphs: Vec<Vec2> = Vec::new();
         let nearest: Vec<Option<usize>> = self.enemies.iter().map(|e| self.nearest_player(e.x, e.y)).collect();
-        let pl: Vec<(f32, f32, bool)> = self.players.iter().map(|p| (p.x, p.y, p.alive && !p.falling)).collect();
+        let pl: Vec<(f32, f32, bool)> = self.players.iter().map(|p| (p.x, p.y, p.alive && !p.falling && !self.hidden[p.id])).collect();
         let mut next_id = self.next_id;
         let l2 = self.level_no >= 2;
 
@@ -1565,6 +1583,12 @@ impl Game {
             e.retarget -= dt;
             if e.retarget <= 0.0 {
                 e.retarget = cfg.retarget_s;
+                if let Some(n) = nearest[k] {
+                    e.target = n;
+                }
+            }
+            // lost sight of its target in a cloud: switch to one it can see
+            if !pl[e.target].2 {
                 if let Some(n) = nearest[k] {
                     e.target = n;
                 }
@@ -2204,8 +2228,16 @@ impl Game {
             }
             (top, bot - 60.0)
         };
+        // level 2: near the end of the first section they turn round and head home
+        let leave = self.level_no >= 2 && self.sections.get(1).is_some_and(|s| cam + SCREEN_W * 0.75 > s.0 as f32 * TILE);
+        let mut farewell = false;
         let mut new_shots = Vec::new();
         for m in &mut self.mates {
+            if leave && m.state == 2 {
+                m.state = 6;
+                m.t = 0.0;
+                farewell = true;
+            }
             m.t += dt;
             m.anim += dt;
             m.cd -= dt;
@@ -2268,6 +2300,18 @@ impl Game {
                     m.x += 260.0 * dt;
                     m.y -= 110.0 * dt;
                 }
+                6 => {
+                    // level 2 escort going home: turn round, then out past the left edge
+                    if m.t > 0.25 {
+                        m.face_left = true;
+                    }
+                    if m.t > 0.5 {
+                        m.x -= 300.0 * dt;
+                        let (top, bot) = band(m.x - 200.0, m.x + 70.0);
+                        let ty = (m.y - 20.0 * dt).clamp(top, bot.max(top));
+                        m.y += (ty - m.y).clamp(-200.0 * dt, 200.0 * dt);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2275,7 +2319,10 @@ impl Game {
             self.sfx_queue.push(("cannon", 0.12));
         }
         self.mate_shots.extend(new_shots);
-        self.mates.retain(|m| m.state != 5 || m.y > -80.0);
+        if farewell {
+            self.radio = level.radio_takeoff.clone().map(|m| (m, 0.0));
+        }
+        self.mates.retain(|m| (m.state != 5 || m.y > -80.0) && (m.state != 6 || m.x > cam - 120.0));
 
         // their shots: straight lines that pop whatever they touch (never the players)
         let mut kills = Vec::new();
@@ -2424,7 +2471,7 @@ impl Game {
                     m.y = pad.y - LAND_Y - 130.0 * ease(rise);
                     m.gear = 1.0 - ((t - 1.6) / 0.6).clamp(0.0, 1.0);
                     if t > TAKEOFF_S - 0.3 {
-                        m.state = 5; // they peel off on their own mission
+                        m.state = 2; // they fly with us to the end of the first section
                     }
                 }
             }
@@ -3058,7 +3105,7 @@ impl Game {
             if m.gear > 0.0 {
                 sp.gear.draw(0, ((m.gear * 4.0).round() as usize).min(4), m.x, m.y, self.cfg.scale, rot, m.face_left, WHITE);
             }
-            if m.state == 1 {
+            if m.state == 1 || (m.state == 6 && m.t < 0.5) {
                 // turning round: squash to nothing and back
                 let k = ((m.t / 0.5) * PI).cos().abs().max(0.05);
                 let sz = sp.mates[m.id].size(self.cfg.scale);
@@ -3291,14 +3338,7 @@ impl Game {
             if x1 < self.cam_x - 100.0 || x0 > self.cam_x + SCREEN_W + 100.0 {
                 continue;
             }
-            // overlapping strips of the overcast art, stretched up to the top of the screen
-            let h = under + 22.0;
-            let mut x = x0 - 60.0;
-            while x < x1 + 60.0 {
-                let w = 1000.0f32.min(x1 + 120.0 - x).max(200.0);
-                sp.overcast.draw_stretch(0, 0, x, 0.0, w, h, 0.0, vec2(x, 0.0), Color::new(1.0, 1.0, 1.0, 0.97));
-                x += 860.0;
-            }
+            draw_overcast(sp, x0, x1, under, self.cam_x, t);
         }
     }
 
@@ -3704,6 +3744,70 @@ fn swarm_pos(s: &Swarm, k: usize) -> Option<Vec2> {
     }
 }
 
+/// How far in from each end the overcast thins out (px).
+const OVERCAST_EDGE: f32 = 420.0;
+
+/// One overcast run. It never just stops: out from each end come wisps, then
+/// fluffy clouds, and the solid band thins and lifts as it reaches its edge.
+fn draw_overcast(sp: &Sprites, x0: f32, x1: f32, under: f32, cam: f32, t: f32) {
+    let h = under + 22.0;
+    let tex = &sp.overcast.tex;
+    let (aw, ah) = (sp.overcast.fw, sp.overcast.fh);
+    // the band, in 4 px slices so its ends can fade and thin
+    let (from, to) = ((x0).max(cam - 20.0), (x1).min(cam + SCREEN_W + 20.0));
+    let mut x = (from / 4.0).floor() * 4.0;
+    while x < to {
+        let d = (x - x0).min(x1 - x).max(0.0);
+        let f = (d / OVERCAST_EDGE).min(1.0);
+        let f = f * f * (3.0 - 2.0 * f);
+        if f > 0.01 {
+            let sh = h * (0.45 + 0.55 * f);
+            let sx = 100.0 + x.rem_euclid(aw - 212.0); // skip the art's own ragged ends
+            draw_texture_ex(
+                tex,
+                x,
+                0.0,
+                Color::new(1.0, 1.0, 1.0, 0.97 * f),
+                DrawTextureParams { dest_size: Some(vec2(4.5, sh)), source: Some(Rect::new(sx, 0.0, 4.0, ah)), ..Default::default() },
+            );
+        }
+        x += 4.0;
+    }
+    // loose clouds at both ends: fluffy ones close in, wisps further out
+    let hash = |n: u32| -> f32 {
+        let mut v = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x2C1B_3C6D);
+        v ^= v >> 12;
+        (v & 0xFFFF) as f32 / 65535.0
+    };
+    for (side, edge) in [(-1.0f32, x0), (1.0, x1)] {
+        if edge + 1000.0 < cam || edge - 1000.0 > cam + SCREEN_W {
+            continue;
+        }
+        let seed = (edge as u32).wrapping_mul(31);
+        // wisps, 250..950 px out, high up
+        for k in 0..6u32 {
+            let r = |j: u32| hash(seed + k * 7 + j);
+            let out = 250.0 + 700.0 * (k as f32 + r(1)) / 6.0;
+            let y = HUD_H + 20.0 + (under - HUD_H) * (0.15 + 0.5 * r(2)) + (t * 0.4 + k as f32).sin() * 3.0;
+            let a = 0.75 * (1.0 - out / 1000.0) + 0.15;
+            let w = &sp.wisps[(r(3) * 4.0) as usize % 4];
+            w.draw(0, 0, if side < 0.0 { edge - out } else { edge + out }, y, 0.9 + 0.5 * r(4), 0.0, r(5) > 0.5, Color::new(1.0, 1.0, 1.0, a));
+        }
+        // fluffy clouds, from just inside the band to 420 px out, sitting lower nearer the band
+        for k in 0..9u32 {
+            let r = |j: u32| hash(seed + 500 + k * 7 + j);
+            let out = -180.0 + 600.0 * (k as f32 + r(1)) / 9.0;
+            let near = 1.0 - ((out + 180.0) / 600.0);
+            let y = HUD_H + 10.0 + (under - 40.0 - HUD_H) * (0.2 + 0.7 * near * r(2) + 0.1 * r(3));
+            let c = &sp.clouds[[0usize, 4, 1, 2, 3][(r(4) * 5.0) as usize % 5]];
+            let sc = 1.4 + 0.8 * r(5) * (0.5 + near);
+            c.draw(0, 0, if side < 0.0 { edge - out } else { edge + out }, y + (t * 0.5 + k as f32).sin() * 2.0, sc, 0.0, r(6) > 0.5, Color::new(1.0, 1.0, 1.0, 0.8 + 0.15 * near));
+        }
+    }
+}
+
 /// The overcast band: runs of columns with `▒`, each with the y of its underside.
 fn overcast_runs(level: &Level) -> Vec<(f32, f32, f32)> {
     let mut bottom: Vec<Option<usize>> = vec![None; level.cols_n];
@@ -3725,7 +3829,15 @@ fn overcast_runs(level: &Level) -> Vec<(f32, f32, f32)> {
             c += 1;
         }
         // playfield row r sits below the HUD lane: its bottom edge is (r + 2) tiles down
-        runs.push((start as f32 * TILE, c as f32 * TILE, (low + 2) as f32 * TILE));
+        let (x0, x1, under) = (start as f32 * TILE, c as f32 * TILE, (low + 2) as f32 * TILE);
+        // short breaks in the `▒` don't make a gap: the band carries straight on
+        match runs.last_mut() {
+            Some(r) if x0 - r.1 < 10.0 * TILE => {
+                r.1 = x1;
+                r.2 = r.2.max(under);
+            }
+            _ => runs.push((x0, x1, under)),
+        }
     }
     runs
 }
