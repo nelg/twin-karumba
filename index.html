@@ -6,7 +6,7 @@
 <title>Twin Karumba: tandem rotor assault</title>
 <meta name="description" content="Twin Karumba, an arcade side-scrolling helicopter shooter for one or two players, with pixel art, caves, cranes and a chiptune soundtrack. Beta for Windows, macOS and Linux.">
 <link rel="icon" type="image/png" href="images/icon.png">
-<link rel="stylesheet" href="css/site.css?v=1">
+<link rel="stylesheet" href="css/site.css?v=2">
 <script src="js/lightbox.js?v=1" defer></script>
 </head>
 <body>
@@ -31,10 +31,11 @@
       <h1>Fly low, <span>fly together</span> <span class="badge">beta</span></h1>
       <p class="lead">An arcade side-scrolling shooter in the spirit of the classic
       chip-shop cabinets. Take the KX-2 tandem-rotor gunship through meadows, an
-      airbase, a mountain pass and a cave to the Base Core, alone or with a friend.</p>
+      airbase, a mountain pass and a cave, sneak into an enemy base to knock out its
+      laser bank, then fly on over ice, a night city and on to Mars, alone or with a friend.</p>
       <div class="note">
-        Twin Karumba is <strong>in beta</strong>: level 1 is playable from start to
-        finish, and more levels, a boss and music are on the way. Bug reports are
+        Twin Karumba is <strong>in beta</strong>: levels 1 and 2 are playable from
+        start to finish, and level 3 is on the way. Bug reports are
         welcome on <a href="https://github.com/nelg/twin-karumba/issues">GitHub</a>.
       </div>
       <div class="buttons">
@@ -52,13 +53,15 @@
       <div class="card">
         <h3>Guns, torpedoes and a laser</h3>
         <p>Fire forward along your tilt and drop torpedoes on ground targets.
-        Tanks, trucks and turrets take two hits. Win the laser at a guarded
-        site and it burns through anything.</p>
+        Tanks, trucks and turrets take two hits. The laser burns through
+        anything, but hold it too long and it overheats. Every shot burns a
+        little fuel.</p>
       </div>
       <div class="card">
         <h3>Two players, one screen</h3>
         <p>Player 2 can drop in at any time. Each player has their own lives,
-        fuel, shield and score, and only their own colour of pickups.</p>
+        fuel, shield and score, and only their own colour of pickups. With two
+        players there are twice the enemies.</p>
       </div>
       <div class="card">
         <h3>The crane</h3>
@@ -71,10 +74,22 @@
         each with its own colours. Watch your fuel: the scroll never stops.</p>
       </div>
       <div class="card">
+        <h3>Two levels</h3>
+        <p>Level 1 ends with a raid on an enemy base, an escort home with your
+        purple and green teammates, and a landing at your airbase. Level 2 takes
+        off from there: ten sections of ice, caves, thunderclouds, a night city,
+        hot air balloons and Mars. Finish level 1 for the code to skip to level 2.</p>
+      </div>
+      <div class="card">
+        <h3>High scores</h3>
+        <p>A top 10 board with name entry, saved between games.</p>
+      </div>
+      <div class="card">
         <h3>Adaptive chiptune music</h3>
         <p>Tracker music played live by the game. Each section brings its own
         part and lead (chip, accordion, twang guitar), and player 2 gets a
-        flute that plays along while they're flying.</p>
+        flute that plays along while they're flying. Level 2 has its own
+        soundtrack, Fifth Rotor.</p>
       </div>
       <div class="card">
         <h3>Pixel art and CRT</h3>
@@ -100,8 +115,8 @@
     <div class="gallery">
       <figure>
         <a class="zoom" href="images/title.png"><img src="images/title.png" width="1280" height="720" loading="lazy"
-             alt="The title screen: the Twin Karumba logo, a 1 or 2 players menu and both helicopters"></a>
-        <figcaption>The title screen. Pick 1 or 2 players and press fire.</figcaption>
+             alt="The title screen: the logo, the menu with a level code box, both helicopters flying and the key boxes for each player"></a>
+        <figcaption>The title screen, with the keys for both players and a box for the level code.</figcaption>
       </figure>
       <figure>
         <a class="zoom" href="images/airbase.png"><img src="images/airbase.png" width="1280" height="720" loading="lazy"
@@ -119,9 +134,34 @@
         <figcaption>The cave: the scroll slows and the music drops to a hush.</figcaption>
       </figure>
       <figure>
-        <a class="zoom" href="images/boss.png"><img src="images/boss.png" width="1280" height="720" loading="lazy"
-             alt="The helicopter inside a dark teal hangar with metal floor and ceiling"></a>
-        <figcaption>Into the Base Core hangar.</figcaption>
+        <a class="zoom" href="images/laser-bank.png"><img src="images/laser-bank.png" width="1280" height="720" loading="lazy"
+             alt="Inside the enemy base: the helicopter in a metal maze behind a large laser bank that fires out through a gap"></a>
+        <figcaption>Inside the enemy base, coming up behind the laser bank.</figcaption>
+      </figure>
+      <figure>
+        <a class="zoom" href="images/escort.png"><img src="images/escort.png" width="1280" height="720" loading="lazy"
+             alt="The blue helicopter flying over a green mountain with the purple and green teammate helicopters"></a>
+        <figcaption>Flying home over the mountain with your escort.</figcaption>
+      </figure>
+      <figure>
+        <a class="zoom" href="images/ice.png"><img src="images/ice.png" width="1280" height="720" loading="lazy"
+             alt="The helicopter with its shield up flying through an ice tunnel"></a>
+        <figcaption>Level 2: the ice tunnels.</figcaption>
+      </figure>
+      <figure>
+        <a class="zoom" href="images/storm.png"><img src="images/storm.png" width="1280" height="720" loading="lazy"
+             alt="The helicopter near a dark thundercloud with a lightning bolt striking the ice below"></a>
+        <figcaption>A thundercloud: it pulls you up, and its lightning takes your laser and shield.</figcaption>
+      </figure>
+      <figure>
+        <a class="zoom" href="images/balloons.png"><img src="images/balloons.png" width="1280" height="720" loading="lazy"
+             alt="The helicopter among colourful hot air balloons and a green fighter"></a>
+        <figcaption>Hot air balloons and fighters.</figcaption>
+      </figure>
+      <figure>
+        <a class="zoom" href="images/mars.png"><img src="images/mars.png" width="1280" height="720" loading="lazy"
+             alt="The helicopter flying over red Mars rocks past a rocket on its gantry, with a ringed planet in the sky"></a>
+        <figcaption>Mars, on the way to the outpost.</figcaption>
       </figure>
     </div>
   </section>
