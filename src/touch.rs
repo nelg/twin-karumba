@@ -374,6 +374,21 @@ pub fn pause_pads(sound_on: bool, crt_on: bool) -> [Pad; 4] {
     ]
 }
 
+/// Beta builds: the touch pause menu has a row of section buttons to jump to any
+/// section of the level (like the 1-9, 0 keys). Set to false for real releases.
+pub const SECTION_SKIP: bool = true;
+
+/// The pause menu's section row (beta, see SECTION_SKIP): one small button per
+/// section, labelled 1..n, under the other buttons.
+pub fn section_pads(n: usize) -> Vec<Pad> {
+    if !SECTION_SKIP {
+        return Vec::new();
+    }
+    let (w, h, gap) = (40.0, 36.0, 6.0);
+    let x0 = SCREEN_W / 2.0 - (n as f32 * w + (n as f32 - 1.0) * gap) / 2.0;
+    (0..n).map(|i| Pad::new(x0 + i as f32 * (w + gap), 492.0, w, h, &(i + 1).to_string())).collect()
+}
+
 /// The level code screen (touch): the code boxes big at the top, the keys below,
 /// covering the whole screen. Keys: 1-9, DEL, 0, OK.
 pub fn number_pads() -> Vec<Pad> {

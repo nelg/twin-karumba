@@ -608,6 +608,10 @@ async fn main() {
                         crt_on = !crt_on;
                     } else if pads[3].hit(&tc.taps) {
                         next = Some(title_screen());
+                    } else if let Some(i) = touch::section_pads(game.sections.len()).iter().position(|pd| pd.hit(&tc.taps)) {
+                        // beta: jump to that section and play on
+                        game.jump_to_section(i + 1, level);
+                        *paused = false;
                     }
                 }
                 if is_key_pressed(KeyCode::Escape) {
@@ -771,6 +775,15 @@ async fn main() {
                     if tc.enabled {
                         for pd in touch::pause_pads(music_on, crt_on) {
                             pd.draw(Color::new(0.6, 0.7, 1.0, 1.0));
+                        }
+                        let secs = touch::section_pads(game.sections.len());
+                        if !secs.is_empty() {
+                            draw_text_px_centered("SKIP TO SECTION (BETA)", SCREEN_W / 2.0, 476.0, 2.0, Color::new(1.0, 0.85, 0.4, 1.0), Some(BLACK));
+                        }
+                        for (i, pd) in secs.iter().enumerate() {
+                            // the section being played has a gold edge
+                            let edge = if i == game.checkpoint { Color::new(1.0, 0.85, 0.3, 1.0) } else { Color::new(0.6, 0.7, 1.0, 1.0) };
+                            pd.draw(edge);
                         }
                     } else {
                         draw_text_px_centered("P RESUME   ESC TITLE   V CRT   M MOUSE   N SOUND", SCREEN_W / 2.0, 290.0, 2.0, WHITE, None);
