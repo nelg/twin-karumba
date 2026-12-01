@@ -1,0 +1,109 @@
+//! The few things that differ between the desktop game and the browser build
+//! (WebAssembly, `--target wasm32-unknown-unknown`).
+//!
+//! A browser has no files, environment variables or threads, so on the web:
+//! - the test switches (`TK_PLAY=1` ...) come from the page address (`?play=1`),
+//! - save files (the high score table) are kept in the browser's local storage,
+//! - sound goes to Web Audio (see `audio.rs`).
+//!
+//! The browser side of these calls is `web/twin-karumba.js`.
+//!
+//! Rust note: `#[cfg(target_arch = "wasm32")]` keeps an item only in the browser
+//! build, and `#[cfg(not(...))]` only in the desktop builds.
+
+/// True in the browser build.
+pub const WEB: bool = cfg!(target_arch = "wasm32");
+
+/// Functions the page provides (web/twin-karumba.js).
+#[cfg(target_arch = "wasm32")]
+pub mod js {
+    // Rust note: the `link` line says these come from the page (the "env" imports
+    // of the WebAssembly module) instead of from a library.
+    #[link(wasm_import_module = "env")]
+    unsafe extern "C" {
+        /// Writes the value of a page option into `out`. Returns its length, or -1 if it isn't set.
+        pub fn tk_option(name: *const u8, name_len: usize, out: *mut u8, cap: usize) -> i32;
+        /// Writes a stored save file into `out`. Returns its length, or -1 if there is none.
+        pub fn tk_store_get(name: *const u8, name_len: usize, out: *mut u8, cap: usize) -> i32;
+        /// Stores a save file (UTF-8 text).
+        pub fn tk_store_set(name: *const u8, name_len: usize, text: *const u8, text_len: usize);
+        /// Seconds of sound queued ahead of the speakers.
+        pub fn tk_audio_queued() -> f32;
+        /// Queues interleaved stereo f32 samples at 44.1 kHz.
+        pub fn tk_audio_push(samples: *const f32, len: usize);
+        /// Loading is done: the page hides its "Loading" text.
+        pub fn tk_ready();
+    }
+}
+
+/// A test switch such as `TK_PLAY`: an environment variable on the desktop, and
+/// the matching page option in the browser (`TK_START_SECTION` is `?start_section=4`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn option(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn option(name: &str) -> Option<String> {
+    let mut buf = [0u8; 64];
+    let n = unsafe { js::tk_option(name.as_ptr(), name.len(), buf.as_mut_ptr(), buf.len()) };
+    if n < 0 {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf[..(n as usize).min(buf.len())]).into_owned())
+}
+
+/// Where a save file (high scores, the phone's device name) lives on disk:
+/// Android uses the app's private folder, a single-file build the folder next to
+/// the executable, otherwise the folder above assets/.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_path(name: &str) -> std::path::PathBuf {
+    use crate::assets;
+    if cfg!(target_os = "android") {
+        let dir = std::path::PathBuf::from("/data/data/nz.ogilvie.twinkarumba/files");
+        let _ = std::fs::create_dir_all(&dir);
+        return dir.join(name);
+    }
+    if assets::embedded() {
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+            return dir.join(name);
+        }
+    }
+    assets::asset_dir().join("..").join(name)
+}
+
+/// Reads a small save file (None if there isn't one).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_save(name: &str) -> Option<String> {
+    std::fs::read_to_string(save_path(name)).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_save(name: &str, text: &str) {
+    let _ = std::fs::write(save_path(name), text);
+}
+
+/// In the browser a save file is an entry in the page's local storage.
+#[cfg(target_arch = "wasm32")]
+pub fn read_save(name: &str) -> Option<String> {
+    let mut buf = vec![0u8; 4096];
+    let n = unsafe { js::tk_store_get(name.as_ptr(), name.len(), buf.as_mut_ptr(), buf.len()) };
+    if n < 0 {
+        return None;
+    }
+    buf.truncate((n as usize).min(4096));
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_save(name: &str, text: &str) {
+    unsafe { js::tk_store_set(name.as_ptr(), name.len(), text.as_ptr(), text.len()) }
+}
+
+/// Call once when loading is finished.
+pub fn ready() {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        js::tk_ready()
+    }
+}

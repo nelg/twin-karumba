@@ -9,8 +9,8 @@ pub struct Table {
 impl Table {
     /// Reads the table, or makes a starter one. An old hiscore.txt (a single number)
     /// becomes an entry so nobody loses their best score.
-    pub fn load(path: &std::path::Path, old: &std::path::Path) -> Table {
-        let mut entries: Vec<(i32, String)> = std::fs::read_to_string(path)
+    pub fn load(name: &str, old: &str) -> Table {
+        let mut entries: Vec<(i32, String)> = crate::platform::read_save(name)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| {
@@ -21,7 +21,7 @@ impl Table {
         if entries.is_empty() {
             let names = ["KARUMBA", "ROTOR", "CHINOOK", "TWIN", "HOVER", "WINCH", "CRANE", "PILOT", "FUEL", "SKY"];
             entries = names.iter().enumerate().map(|(i, n)| (10000 - i as i32 * 1000, n.to_string())).collect();
-            if let Some(s) = std::fs::read_to_string(old).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+            if let Some(s) = crate::platform::read_save(old).and_then(|s| s.trim().parse::<i32>().ok()) {
                 entries.push((s, "BEST".into()));
             }
         }
@@ -35,9 +35,9 @@ impl Table {
         self.entries.truncate(10);
     }
 
-    pub fn save(&self, path: &std::path::Path) {
+    pub fn save(&self, name: &str) {
         let text: String = self.entries.iter().map(|(s, n)| format!("{s} {n}\n")).collect();
-        let _ = std::fs::write(path, text);
+        crate::platform::write_save(name, &text);
     }
 
     pub fn top(&self) -> i32 {

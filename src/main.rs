@@ -22,6 +22,7 @@ mod hud;
 mod level;
 mod music;
 mod pixel;
+mod platform;
 mod scores;
 mod terrain;
 mod title;
@@ -44,8 +45,9 @@ fn conf() -> Conf {
         window_height: 720,
         window_resizable: true,
         high_dpi: false,
-        // opens full screen unless TK_WINDOWED is set (F11 toggles); always on phones
-        fullscreen: cfg!(target_os = "android") || std::env::var("TK_WINDOWED").is_err(),
+        // opens full screen unless TK_WINDOWED is set (F11 toggles); always on phones.
+        // In the browser the game fills the page and full screen is the browser's own (F11)
+        fullscreen: cfg!(target_os = "android") || (!platform::WEB && std::env::var("TK_WINDOWED").is_err()),
         ..Default::default()
     }
 }
@@ -163,11 +165,22 @@ fn after_game(game: &Game, table: &mut scores::Table, auto_name: Option<String>)
                 marks.push(at);
             }
         }
-        table.save(&save_path("hiscores.txt"));
+        table.save("hiscores.txt");
         return Screen::Board { t: 0.0, marks };
     }
     while get_char_pressed().is_some() {} // forget keys typed while playing
     if queue.is_empty() { Screen::Board { t: 0.0, marks: Vec::new() } } else { Screen::Name { queue, name: String::new(), t: 0.0, marks: Vec::new() } }
+}
+
+/// Is this Ctrl key held as a fire key? Never in the browser: Ctrl with a move key
+/// is a browser shortcut there (Ctrl+W closes the tab), so Ctrl doesn't fire.
+fn ctrl_down(key: KeyCode) -> bool {
+    !platform::WEB && is_key_down(key)
+}
+
+/// Right Ctrl pressed this frame as a fire key (never in the browser, see `ctrl_down`).
+fn rctrl_pressed() -> bool {
+    !platform::WEB && is_key_pressed(KeyCode::RightControl)
 }
 
 /// Keyboard and mouse mapping. In 1-player mode every scheme flies P1.
@@ -192,7 +205,7 @@ fn read_inputs(two: bool, mouse_mode: bool, mouse_pos: Vec2) -> [Input; 2] {
     let p2 = Input {
         mx: axis(&[KeyCode::Left], &[KeyCode::Right]),
         my: axis(&[KeyCode::Up], &[KeyCode::Down]),
-        fire: any(&[KeyCode::RightControl, KeyCode::Enter, KeyCode::K, KeyCode::KpEnter]),
+        fire: any(&[KeyCode::Enter, KeyCode::K, KeyCode::KpEnter]) || ctrl_down(KeyCode::RightControl),
         bomb: any(&[KeyCode::RightShift, KeyCode::L, KeyCode::Kp0]),
         crane: is_key_pressed(KeyCode::Slash) || is_key_pressed(KeyCode::RightAlt) || is_key_pressed(KeyCode::KpDecimal),
         mouse: None,
@@ -201,7 +214,7 @@ fn read_inputs(two: bool, mouse_mode: bool, mouse_pos: Vec2) -> [Input; 2] {
     if !two {
         p1.mx = (p1.mx + p2.mx).clamp(-1.0, 1.0);
         p1.my = (p1.my + p2.my).clamp(-1.0, 1.0);
-        p1.fire |= p2.fire || is_key_down(KeyCode::Z) || is_key_down(KeyCode::LeftControl);
+        p1.fire |= p2.fire || is_key_down(KeyCode::Z) || ctrl_down(KeyCode::LeftControl);
         p1.bomb |= p2.bomb || is_key_down(KeyCode::X) || is_key_down(KeyCode::C);
         p1.crane |= p2.crane || is_key_pressed(KeyCode::H);
     }
@@ -240,21 +253,6 @@ fn autopilot(g: &Game, level: &Level) -> Input {
 }
 
 /// Where save files go: next to the executable in a single-file build, else beside assets/.
-fn save_path(name: &str) -> std::path::PathBuf {
-    // Android: the app's own private folder
-    if cfg!(target_os = "android") {
-        let dir = std::path::PathBuf::from("/data/data/nz.ogilvie.twinkarumba/files");
-        let _ = std::fs::create_dir_all(&dir);
-        return dir.join(name);
-    }
-    if assets::embedded() {
-        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
-            return dir.join(name);
-        }
-    }
-    assets::asset_dir().join("..").join(name)
-}
-
 #[macroquad::main(conf)]
 async fn main() {
     // test: TK_RENDER_XM=song.xm:out.raw:seconds writes the song as raw 16-bit stereo and quits
@@ -305,7 +303,7 @@ async fn main() {
         &tuning.s("music.level2_song", "fifth-rotor"),
     );
     music.title(&sfx.audio);
-    let mut music_on = std::env::var("TK_MUTE").is_err();
+    let mut music_on = crate::platform::option("TK_MUTE").is_none();
     sfx.audio.set_master(if music_on { 1.0 } else { 0.0 });
 
     let add = load_material(
@@ -328,23 +326,23 @@ async fn main() {
     let rt = render_target(1920, 1080);
     rt.texture.set_filter(FilterMode::Nearest);
 
-    let mut table = scores::Table::load(&save_path("hiscores.txt"), &save_path("hiscore.txt"));
+    let mut table = scores::Table::load("hiscores.txt", "hiscore.txt");
     let mut hiscore = table.top();
     let mut screen = title_screen();
     // CRT mode is on by default; TK_CRT=0 starts without it (V or F2 toggles)
-    let mut crt_on = std::env::var("TK_CRT").map_or(true, |v| v != "0");
-    let mut full = std::env::var("TK_WINDOWED").is_err();
+    let mut crt_on = crate::platform::option("TK_CRT").is_none_or(|v| v != "0");
+    let mut full = !platform::WEB && std::env::var("TK_WINDOWED").is_err();
     let mut mouse_mode = false;
     // touch controls (Android, or TK_TOUCH=1 for testing); `numpad`: the level code pad is open
     let mut tc = touch::Touch::new();
-    let fill = cfg!(target_os = "android") || std::env::var("TK_FILL").is_ok();
+    let fill = cfg!(target_os = "android") || crate::platform::option("TK_FILL").is_some();
     let mut numpad = false;
     let mut title_cam = 0.0f32;
     let mut show = title::Show::new();
     let mut rotor: Option<u64> = None;
 
     // test hooks: TK_AUTOPILOT, TK_SHOTS="t:path,t:path", TK_QUIT=seconds, TK_PLAY=1|2
-    let autopilot_on = std::env::var("TK_AUTOPILOT").is_ok();
+    let autopilot_on = crate::platform::option("TK_AUTOPILOT").is_some();
     let mut shots: Vec<(f32, String)> = std::env::var("TK_SHOTS")
         .unwrap_or_default()
         .split(',')
@@ -352,13 +350,14 @@ async fn main() {
         .collect();
     let quit_at: Option<f32> = std::env::var("TK_QUIT").ok().and_then(|s| s.parse().ok());
     // TK_LEVEL=2 starts on level 2 (with TK_PLAY)
-    let test_level: usize = std::env::var("TK_LEVEL").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
-    if let Ok(n) = std::env::var("TK_PLAY") {
+    let test_level: usize = crate::platform::option("TK_LEVEL").and_then(|s| s.parse().ok()).unwrap_or(1);
+    if let Some(n) = crate::platform::option("TK_PLAY") {
         screen = start_game(&cfg, &levels, test_level - 1, n == "2", hiscore, None);
         music.level = test_level;
     }
     let fixed_dt = std::env::var("TK_FIXED_DT").is_ok();
     let mut clock = 0.0f32;
+    platform::ready();
 
     loop {
         let dt = if fixed_dt { 1.0 / 60.0 } else { get_frame_time().min(1.0 / 30.0) };
@@ -376,7 +375,8 @@ async fn main() {
         let typing = matches!(screen, Screen::Name { .. });
 
         // ---------- global keys ----------
-        if is_key_pressed(KeyCode::F11) || (is_key_pressed(KeyCode::Enter) && is_key_down(KeyCode::LeftAlt)) {
+        // (in the browser F11 is the browser's own full screen, and the page handles Alt+Enter)
+        if !platform::WEB && (is_key_pressed(KeyCode::F11) || (is_key_pressed(KeyCode::Enter) && is_key_down(KeyCode::LeftAlt))) {
             full = !full;
             set_fullscreen(full);
         }
@@ -508,9 +508,10 @@ async fn main() {
                         *sel = 1;
                     }
                     // (on a phone every tap is also a mouse click, so touch has its own rows)
-                    let start = [KeyCode::Space, KeyCode::Enter, KeyCode::Z, KeyCode::F, KeyCode::Key1, KeyCode::Key2, KeyCode::KpEnter, KeyCode::RightControl]
+                    let start = [KeyCode::Space, KeyCode::Enter, KeyCode::Z, KeyCode::F, KeyCode::Key1, KeyCode::Key2, KeyCode::KpEnter]
                         .iter()
                         .any(|&k| is_key_pressed(k))
+                        || rctrl_pressed()
                         || (is_mouse_button_pressed(MouseButton::Left) && !tc.enabled)
                         || touch_start;
                     if start && *t > 0.4 {
@@ -519,7 +520,8 @@ async fn main() {
                         next = Some(start_game(&cfg, &levels, *start_level - 1, *sel == 1, hiscore, None));
                     }
                 }
-                if is_key_pressed(KeyCode::Escape) {
+                // Esc quits from the title (a browser tab has nothing to quit to)
+                if !platform::WEB && is_key_pressed(KeyCode::Escape) {
                     break;
                 }
                 if quit_tap && !cfg!(target_os = "android") {
@@ -531,7 +533,7 @@ async fn main() {
                         *sel = 0;
                     } else if cfg!(target_os = "android") {
                         // Back or QUIT on the title leaves the game
-                        table.save(&save_path("hiscores.txt"));
+                        table.save("hiscores.txt");
                         std::process::exit(0);
                     }
                 }
@@ -562,7 +564,7 @@ async fn main() {
                         }
                         marks.push(at);
                     }
-                    table.save(&save_path("hiscores.txt"));
+                    table.save("hiscores.txt");
                     hiscore = table.top();
                     sfx.play("checkpoint", 0.6);
                     name.clear();
@@ -578,7 +580,7 @@ async fn main() {
             Screen::Board { t, .. } => {
                 *t += dt;
                 title_cam += 45.0 * dt;
-                let skip = [KeyCode::Space, KeyCode::Enter, KeyCode::Escape, KeyCode::RightControl, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k))
+                let skip = [KeyCode::Space, KeyCode::Enter, KeyCode::Escape, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k)) || rctrl_pressed()
                     || !tc.taps.is_empty()
                     || back;
                 if *t > 12.0 || (skip && *t > 1.0) {
@@ -650,11 +652,11 @@ async fn main() {
                     // level-complete screen Enter means "go on", not "player 2 joins"
                     if !game.players[1].joined
                         && matches!(game.phase, Phase::Playing)
-                        && [KeyCode::RightControl, KeyCode::Enter, KeyCode::K, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k))
+                        && ([KeyCode::Enter, KeyCode::K, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k)) || rctrl_pressed())
                     {
                         game.join_p2(level);
                     }
-                    let fire_now = [KeyCode::Space, KeyCode::Enter, KeyCode::RightControl, KeyCode::KpEnter, KeyCode::F, KeyCode::Z]
+                    let fire_now = rctrl_pressed() || [KeyCode::Space, KeyCode::Enter, KeyCode::KpEnter, KeyCode::F, KeyCode::Z]
                         .iter()
                         .any(|&k| is_key_pressed(k))
                         || tc.fire_tap
@@ -711,6 +713,7 @@ async fn main() {
             }
         }
         sfx.end_frame();
+        sfx.audio.pump();
 
         // ---------- draw into the 1920x1080 target, in art px ----------
         let cam_x = match &screen {
@@ -833,7 +836,7 @@ async fn main() {
         }
         next_frame().await;
     }
-    table.save(&save_path("hiscores.txt"));
+    table.save("hiscores.txt");
 }
 
 /// The name for the high scores when there's nothing to type with (a phone with
@@ -844,7 +847,7 @@ fn auto_name(tc: &touch::Touch) -> Option<String> {
         return None;
     }
     // MainActivity writes the phone's device name here when the app starts
-    let device = std::fs::read_to_string(save_path("device-name.txt")).unwrap_or_default();
+    let device = platform::read_save("device-name.txt").unwrap_or_default();
     Some(owner_from_device_name(&device))
 }
 
@@ -949,7 +952,9 @@ fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse
     }
     // key boxes: P1 cyan on the left, P2 pink on the right
     let p1 = [("MOVE", "W A S D"), ("FIRE", "SPACE / F"), ("BOMB", "L-SHIFT / G"), ("CRANE", "E")];
-    let p2 = [("MOVE", "ARROW KEYS"), ("FIRE", "R-CTRL / ENTER"), ("BOMB", "R-SHIFT / L"), ("CRANE", "/  OR  R-ALT")];
+    // in the browser Ctrl isn't a fire key and there's nothing to quit to
+    let p2_fire = if platform::WEB { "ENTER / K" } else { "R-CTRL / ENTER" };
+    let p2 = [("MOVE", "ARROW KEYS"), ("FIRE", p2_fire), ("BOMB", "R-SHIFT / L"), ("CRANE", "/  OR  R-ALT")];
     // at the bottom corners, leaving the middle for the two helis
     key_box(24.0, SCREEN_H - 132.0, "PLAYER 1", &p1, hud::player_color(0), t);
     key_box(SCREEN_W - 24.0 - 300.0, SCREEN_H - 132.0, "PLAYER 2", &p2, hud::player_color(1), t);
@@ -960,7 +965,8 @@ fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse
     draw_text_px_centered("CRANE = WINCH UP PILOTS, CRATES AND FUEL. HOVER LOW OVER THEM", cx, 292.0, 1.0, Color::new(1.0, 0.9, 0.5, 1.0), shadow);
     draw_text_px_centered("PLAYING ALONE: EITHER SET OF KEYS WORKS (ALSO Z FIRE, X BOMB, H CRANE)", cx, 304.0, 1.0, note, shadow);
     draw_text_px_centered("PLAYER 2 CAN JOIN ANY TIME WITH THEIR FIRE KEY", cx, 316.0, 1.0, note, shadow);
-    let hint = format!("M MOUSE {}   V CRT {}   N SOUND   P PAUSE   F11 FULL SCREEN   ESC QUIT", if mouse_mode { "ON" } else { "OFF" }, if crt_on { "ON" } else { "OFF" });
+    let quit = if platform::WEB { "" } else { "   ESC QUIT" };
+    let hint = format!("M MOUSE {}   V CRT {}   N SOUND   P PAUSE   F11 FULL SCREEN{quit}", if mouse_mode { "ON" } else { "OFF" }, if crt_on { "ON" } else { "OFF" });
     draw_text_px_centered(&hint, cx, 328.0, 1.0, note, shadow);
 }
 

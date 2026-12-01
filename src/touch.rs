@@ -108,10 +108,10 @@ pub struct Touch {
 impl Touch {
     pub fn new() -> Touch {
         let android = cfg!(target_os = "android");
-        let enabled = android || std::env::var("TK_TOUCH").is_ok();
-        let mode = match std::env::var("TK_FIRE_MODE").as_deref() {
-            Ok("auto") => FireMode::Auto,
-            Ok("sticky") => FireMode::Sticky,
+        let enabled = android || crate::platform::option("TK_TOUCH").is_some();
+        let mode = match crate::platform::option("TK_FIRE_MODE").as_deref() {
+            Some("auto") => FireMode::Auto,
+            Some("sticky") => FireMode::Sticky,
             _ => FireMode::Hold,
         };
         Touch {
@@ -135,7 +135,7 @@ impl Touch {
             pause_tap: false,
             fire_tap: false,
             mouse_was_down: false,
-            test_taps: std::env::var("TK_TOUCH_TAPS")
+            test_taps: crate::platform::option("TK_TOUCH_TAPS")
                 .unwrap_or_default()
                 .split(';')
                 .filter_map(|s| {
@@ -165,7 +165,7 @@ impl Touch {
             if let Some(phase) = phase {
                 out.push(Finger { id: 9999, pos, phase });
             }
-            if let Some((x, y)) = std::env::var("TK_TOUCH_FINGER").ok().and_then(|s| s.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))) {
+            if let Some((x, y)) = crate::platform::option("TK_TOUCH_FINGER").and_then(|s| s.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))) {
                 let phase = if self.steer == Some(9998) { TouchPhase::Stationary } else { TouchPhase::Started };
                 out.push(Finger { id: 9998, pos: vec2(x, y), phase });
             }

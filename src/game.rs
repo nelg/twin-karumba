@@ -652,14 +652,14 @@ impl Game {
         g.players[0].joined = true;
         g.players[1].joined = two_players;
         // Optional debug start column (TK_START_SECTION=1..5) for testing.
-        if let Ok(s) = std::env::var("TK_START_SECTION") {
+        if let Some(s) = crate::platform::option("TK_START_SECTION") {
             if let Ok(n) = s.parse::<usize>() {
                 g.checkpoint = n.saturating_sub(1).min(g.sections.len() - 1);
             }
         }
-        g.god = std::env::var("TK_GOD").is_ok();
+        g.god = crate::platform::option("TK_GOD").is_some();
         g.restart_at_checkpoint(level);
-        g.players[0].laser = std::env::var("TK_LASER").is_ok(); // test: start with the laser
+        g.players[0].laser = crate::platform::option("TK_LASER").is_some(); // test: start with the laser
         if let Some(sc) = carry {
             for i in 0..2 {
                 g.players[i].score = sc[i];
@@ -983,7 +983,7 @@ impl Game {
         self.update_enemies(level, dt);
         self.update_air(level, dt);
         // debug / tests: TK_BANK_DOWN blows the laser bank as soon as it is on screen
-        if self.debug_bank || std::env::var("TK_BANK_DOWN").is_ok() {
+        if self.debug_bank || crate::platform::option("TK_BANK_DOWN").is_some() {
             if let Some(k) = self.enemies.iter().position(|e| e.kind == Kind::Bank && !e.dead && e.x < self.cam_x + SCREEN_W) {
                 self.debug_bank = false;
                 self.kill_enemy(k, Some(0), level);
@@ -3422,7 +3422,7 @@ impl Game {
             let a = 0.55 + 0.45 * p.shield;
             sp.shield[i].draw(0, f, p.x, p.y + bob, cfg.scale, rot, false, Color::new(1.0, 1.0, 1.0, a * alpha));
         }
-        if self.god && std::env::var("TK_SHOW_HITBOX").is_ok() {
+        if self.god && crate::platform::option("TK_SHOW_HITBOX").is_some() {
             let (c, h) = p.hitbox(cfg);
             draw_rectangle_lines(c.x - h.x, c.y - h.y, h.x * 2.0, h.y * 2.0, 1.0, RED);
         }

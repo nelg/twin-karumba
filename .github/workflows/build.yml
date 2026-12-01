@@ -2,7 +2,7 @@ name: build
 
 # Builds the single-file game (assets packed in with `--features embed`) for
 # Windows, macOS (one universal file for Apple Silicon and Intel) and Linux, plus
-# the Android APK.
+# the Android APK and the browser version (WebAssembly, see web/build.sh).
 # Every push and pull request keeps the builds as workflow artifacts.
 #
 # Releases: push the commit to the `release` branch (git push origin main:release)
@@ -141,6 +141,28 @@ jobs:
           name: twin-karumba-android
           path: dist/twin-karumba-android.apk
 
+  # the browser version: a folder for any static web server. It's kept as a workflow
+  # artifact only (it isn't named twin-karumba-*, so the release below leaves it out)
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: web/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: dist/web
+
   # one release, made after all the builds, so the jobs don't race to create it
   release:
     needs: [build, android]
@@ -150,6 +172,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: twin-karumba-*
           path: dist
           merge-multiple: true
       - name: Release tag
