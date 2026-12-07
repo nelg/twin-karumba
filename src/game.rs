@@ -1000,6 +1000,11 @@ impl Game {
                 self.hold_done[k] = (c as f32 * TILE) < self.cam_x + SCREEN_W * 0.5 || self.path_s > 0.0 && self.facing < 0.0;
             }
         }
+        // fuel stacks are always back after a restart
+        for site in self.sites.iter_mut().filter(|s| s.kind == HoistKind::Fuel) {
+            site.done = false;
+            site.lift = 0.0;
+        }
         self.enemies.clear();
         self.swarms.clear();
         self.shots.clear();
