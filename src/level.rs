@@ -7,6 +7,8 @@
 //! This follows `levels/src/level_render.py` (the reference parser) so all three
 //! prototypes read the file the same way.
 
+use macroquad::math::{vec2, Vec2};
+
 pub const TILE: f32 = 22.5;
 pub const SCREEN_W: f32 = 960.0;
 pub const SCREEN_H: f32 = 540.0;
@@ -24,7 +26,9 @@ pub fn is_block(c: char) -> bool {
 
 /// Palette names, in the order of the marker letters a..f.
 /// Land palettes, picked by marker letters a..i (g ice, h mars, i city are level 2's).
-pub const PALETTES: [&str; 9] = ["green", "pink", "blue", "orange", "purple", "teal", "ice", "mars", "city"];
+/// j mine, k secure, l vault are level 3's.
+pub const PALETTES: [&str; 12] = ["green", "pink", "blue", "orange", "purple", "teal", "ice", "mars", "city", "mine", "secure", "vault"];
+pub const PAL_LETTERS: &str = "abcdefghijkl";
 
 #[derive(Clone, Debug)]
 pub struct Thing {
@@ -69,6 +73,8 @@ pub struct Level {
     pub blocks: Vec<bool>,
     pub gates: Vec<(usize, usize)>, // (col, row) of `&` tiles
     pub gate_open: std::cell::Cell<bool>,
+    /// level 3: gate columns opened one by one by their switches
+    pub open_cols: std::cell::RefCell<Vec<usize>>,
     pub rows: usize, // playfield rows
     pub cols_n: usize,
     /// `|` in the marker lane: the camera stops there until the laser bank is destroyed
@@ -78,6 +84,40 @@ pub struct Level {
     pub radios: Vec<(usize, [String; 3])>,
     /// a radio message for when the escort leaves at the start (header radio_takeoff)
     pub radio_takeoff: Option<[String; 3]>,
+    /// taller than one screen (tile_rows > 24): the terrain is a full 2D grid of open
+    /// spans per column, and the camera follows `camera_path`
+    pub tall: bool,
+    /// open air spans per column, (top y, bottom y) in world px (tall maps only)
+    pub spans: Vec<Vec<(f32, f32)>>,
+    /// true for hard-edged tiles (metal `=`, cliff `█`): no corner smoothing
+    pub hard: Vec<bool>,
+    /// view top-left waypoints in world px (tall maps)
+    pub camera_path: Vec<Vec2>,
+    /// every `|` in the marker lane
+    pub hold_cols: Vec<usize>,
+    /// extra section starts that can't go in the marker lane (return legs): (col, row)
+    pub stages_back: Vec<(usize, usize)>,
+    /// columns/rows that use another palette: (c0, c1, r0, r1, palette)
+    pub zones: Vec<(usize, usize, usize, usize, usize)>,
+    pub goal_gallium: usize,
+    pub ship_midge: bool,
+    pub music: String,
+    pub briefing: Option<String>,
+    /// a radio message for the start of the last return-leg stage (the next radio_N
+    /// after the `!` markers' ones)
+    pub radio_back: Option<[String; 3]>,
+    /// the tile characters (tall maps only), row-major over the playfield rows
+    pub grid: Vec<char>,
+}
+
+/// Parses "c,r c,r ..." pairs.
+fn pairs(v: &str) -> Vec<(usize, usize)> {
+    v.split_whitespace()
+        .filter_map(|p| {
+            let (a, b) = p.split_once(',')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 impl Level {
@@ -91,9 +131,33 @@ impl Level {
         let mut scroll = 3.0;
         let mut rows = 24;
         let mut radio_text: Vec<(String, [String; 3])> = Vec::new();
+        let (mut camera_path, mut stages_back, mut zones) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut goal_gallium, mut ship_midge, mut music, mut briefing) = (0, false, String::new(), None);
         for line in head.lines() {
             if let Some((k, v)) = line.split_once(':') {
+                // comments in brackets after the value are notes for people
+                let v = v.split("  (").next().unwrap_or(v);
                 match k.trim() {
+                    "camera_path" => camera_path = pairs(v).iter().map(|&(c, r)| vec2(c as f32 * TILE, r as f32 * TILE)).collect(),
+                    "stages_back" => {
+                        stages_back = v.split_whitespace().filter_map(|t| t.split_once('@')).flat_map(|(_, cr)| pairs(cr)).collect();
+                    }
+                    "exit_zone" => {
+                        // c0-c1,r0-r1=palette letter
+                        let parse = || -> Option<(usize, usize, usize, usize, usize)> {
+                            let (area, pl) = v.trim().split_once('=')?;
+                            let (cs, rs) = area.split_once(',')?;
+                            let (c0, c1) = cs.split_once('-')?;
+                            let (r0, r1) = rs.split_once('-')?;
+                            let p = PAL_LETTERS.find(pl.trim().chars().next()?)?;
+                            Some((c0.trim().parse().ok()?, c1.trim().parse().ok()?, r0.trim().parse().ok()?, r1.trim().parse().ok()?, p))
+                        };
+                        zones.extend(parse());
+                    }
+                    "goal" => goal_gallium = v.trim().strip_prefix("gallium=").and_then(|n| n.trim().parse().ok()).unwrap_or(0),
+                    "ship" => ship_midge = v.trim() == "midge",
+                    "music" => music = v.trim().to_string(),
+                    "briefing" => briefing = Some(v.trim().to_string()),
                     "name" => name = v.trim().to_string(),
                     "scroll" => scroll = v.trim().parse().unwrap_or(3.0),
                     "tile_rows" => rows = v.trim().parse().unwrap_or(24),
@@ -147,7 +211,7 @@ impl Level {
         let mut pal = Vec::with_capacity(width);
         let mut cur = 0;
         for &m in &marks {
-            if let Some(i) = "abcdefghi".find(m) {
+            if let Some(i) = PAL_LETTERS.find(m) {
                 cur = i;
             }
             pal.push(cur);
@@ -165,6 +229,35 @@ impl Level {
             }
         }
         let hold_col = marks.iter().position(|&c| c == '|');
+        let hold_cols = marks.iter().enumerate().filter(|(_, c)| **c == '|').map(|(i, _)| i).collect();
+        let tall = pf > 23;
+        // open spans per column and hard tiles (tall maps)
+        let mut spans = Vec::new();
+        let mut hard = Vec::new();
+        if tall {
+            for x in 0..width {
+                let mut v = Vec::new();
+                let mut r = 0;
+                while r < pf {
+                    if is_solid(play[r][x]) {
+                        r += 1;
+                        continue;
+                    }
+                    let a = r;
+                    while r < pf && !is_solid(play[r][x]) {
+                        r += 1;
+                    }
+                    // the top row's top edge is open sky (y 0)
+                    let top = if a == 0 { 0.0 } else { (a + 1) as f32 * TILE };
+                    v.push((top, (r + 1) as f32 * TILE));
+                }
+                spans.push(v);
+                hard.push(false);
+            }
+            for x in 0..width {
+                hard[x] = (0..pf).any(|r| matches!(play[r][x], '=' | '█') && (r == 0 || !is_solid(play[r - 1][x]) || (r + 1 < pf && !is_solid(play[r + 1][x]))));
+            }
+        }
         let find = |k: &str| radio_text.iter().find(|r| r.0 == k).map(|r| r.1.clone());
         let radios = marks
             .iter()
@@ -174,6 +267,8 @@ impl Level {
             .filter_map(|(n, (col, _))| find(&(n + 1).to_string()).map(|m| (col, m)))
             .collect();
         let radio_takeoff = find("takeoff");
+        let n_marks = marks.iter().filter(|c| **c == '!').count();
+        let radio_back = if stages_back.is_empty() { None } else { find(&(n_marks + 1).to_string()) };
         let mut lvl = Level {
             name,
             scroll,
@@ -187,11 +282,25 @@ impl Level {
             blocks,
             gates,
             gate_open: std::cell::Cell::new(false),
+            open_cols: std::cell::RefCell::new(Vec::new()),
             rows: pf,
             cols_n: width,
             hold_col,
             radios,
             radio_takeoff,
+            tall,
+            spans,
+            hard,
+            camera_path,
+            hold_cols,
+            stages_back,
+            zones,
+            goal_gallium,
+            ship_midge,
+            music,
+            briefing,
+            radio_back,
+            grid: if tall { play.iter().flat_map(|r| r.iter().copied()).collect() } else { Vec::new() },
         };
         lvl.build_surfaces(pf);
         lvl
@@ -261,7 +370,81 @@ impl Level {
 
     /// True if the point is inside solid land. The HUD lane (y < TILE) counts as open sky.
     pub fn solid(&self, x: f32, y: f32) -> bool {
+        if self.tall {
+            return self.span_at(x, y).is_none() || self.block(x, y);
+        }
         y >= self.ground(x) || (y <= self.ceil(x) && self.ceil(x) > 0.0) || self.block(x, y)
+    }
+
+    /// Tall maps: the open span around (x, y), with its roof and floor smoothed across
+    /// the tile corners like the one-screen levels (so 45 degree tunnels are smooth).
+    pub fn span_at(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        if x < 0.0 || x >= self.width {
+            return if y < self.height() { Some((0.0, self.height())) } else { None };
+        }
+        let n = self.spans.len();
+        let i = ((x / TILE) as usize).min(n - 1);
+        let f = (x % TILE) / TILE;
+        let j = if f >= 0.5 { (i + 1).min(n - 1) } else { i.saturating_sub(1) };
+        let t = (f - 0.5).abs();
+        for &(a, b) in &self.spans[i] {
+            // the matching span next door: the one that overlaps most
+            let m = self.spans[j].iter().filter(|s| s.0 < b && s.1 > a).max_by(|p, q| (p.1.min(b) - p.0.max(a)).total_cmp(&(q.1.min(b) - q.0.max(a))));
+            let (mut top, mut bot) = (a, b);
+            if let Some(&(c, d)) = m {
+                if !self.hard[i] && !self.hard[j] {
+                    if a > 0.0 && c > 0.0 {
+                        top = a + (c - a) * t;
+                    }
+                    bot = b + (d - b) * t;
+                }
+            }
+            if y >= top && y < bot {
+                return Some((top, bot));
+            }
+        }
+        None
+    }
+
+    /// Height of the whole map in world px.
+    pub fn height(&self) -> f32 {
+        (self.rows + 1) as f32 * TILE
+    }
+
+    /// The land under the point (x, y): its surface y. On tall maps this is the floor of
+    /// the tunnel the point is in; for a point inside rock it is y itself.
+    pub fn ground_at(&self, x: f32, y: f32) -> f32 {
+        if !self.tall {
+            return self.ground(x);
+        }
+        self.span_at(x, y).map_or(y, |s| s.1)
+    }
+
+    /// The cave roof over the point (x, y), or 0.0 when it is open sky.
+    pub fn ceil_at(&self, x: f32, y: f32) -> f32 {
+        if !self.tall {
+            return self.ceil(x);
+        }
+        self.span_at(x, y).map_or(y, |s| s.0)
+    }
+
+    /// Tile character at (col, row) on tall maps (' ' off the map).
+    pub fn tile(&self, col: usize, row: usize) -> char {
+        if col < self.cols_n && row < self.rows && !self.grid.is_empty() {
+            self.grid[row * self.cols_n + col]
+        } else {
+            ' '
+        }
+    }
+
+    /// Palette of a tile, counting the header's palette zones.
+    pub fn palette_at(&self, col: usize, row: usize) -> usize {
+        for &(c0, c1, r0, r1, p) in &self.zones {
+            if col >= c0 && col <= c1 && row >= r0 && row <= r1 {
+                return p;
+            }
+        }
+        self.palette_at_col(col)
     }
 
     /// True inside an interior wall tile (or a closed gate).
@@ -273,7 +456,10 @@ impl Level {
         if c >= self.cols_n || r >= self.rows || !self.blocks[r * self.cols_n + c] {
             return false;
         }
-        !(self.gate_open.get() && self.gates.contains(&(c, r)))
+        if self.gates.contains(&(c, r)) && (self.gate_open.get() || self.open_cols.borrow().contains(&c)) {
+            return false;
+        }
+        true
     }
 
     /// True if the tile is a `%` wall (drawn baked into the land; gates are drawn by the game).
@@ -288,8 +474,13 @@ impl Level {
 
     /// Slope angle of the ground at x in degrees (0 = flat). Positive = rising to the right.
     pub fn slope_deg(&self, x: f32) -> f32 {
-        let a = self.ground(x - 4.0);
-        let b = self.ground(x + 4.0);
+        self.slope_deg_at(x, 0.0)
+    }
+
+    /// Slope of the floor under (x, y).
+    pub fn slope_deg_at(&self, x: f32, y: f32) -> f32 {
+        let a = self.ground_at(x - 4.0, y);
+        let b = self.ground_at(x + 4.0, y);
         ((a - b) / 8.0).atan().to_degrees()
     }
 

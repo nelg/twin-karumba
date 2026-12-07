@@ -33,7 +33,10 @@ fn pal(i: usize) -> Pal {
         5 => (["#dcfff4", "#5ae8c0"], ["#22b090", "#188470", "#0e5a4e", "#06362e"]),
         6 => (["#ffffff", "#bff4ff"], ["#9ad8f0", "#68aede", "#3e7cb8", "#1e4a80"]), // ice
         7 => (["#ffd2a0", "#f08a4a"], ["#c8542a", "#9a3a1e", "#6c2414", "#40120a"]), // mars
-        _ => (["#e8eef8", "#a8b4c8"], ["#7a8498", "#5a6276", "#3e4456", "#262a38"]), // city
+        8 => (["#e8eef8", "#a8b4c8"], ["#7a8498", "#5a6276", "#3e4456", "#262a38"]), // city
+        9 => (["#e0a070", "#a86440"], ["#7a4a36", "#5a3426", "#3c2018", "#22120c"]), // mine
+        10 => (["#c8d4e8", "#8a9ab8"], ["#5a6680", "#424c64", "#2c3448", "#181e2e"]), // secure
+        _ => (["#c8f4ff", "#70c8f0"], ["#4a5a9a", "#36407a", "#242a58", "#141634"]), // vault
     };
     Pal { rim: [hex(rim[0]), hex(rim[1])], body: [hex(body[0]), hex(body[1]), hex(body[2]), hex(body[3])] }
 }
@@ -83,8 +86,83 @@ impl Terrain {
         level.palette_at_col(col)
     }
 
+    /// Tall maps: palette of an art pixel with the same dithered blend, in 2D.
+    fn pal_at2(level: &Level, x: usize, y: usize) -> usize {
+        let j = (BAYER[y % 4][x % 4] as f32 / 16.0 - 0.5) * 40.0;
+        let col = ((x as f32 + j).max(0.0) / TILE) as usize;
+        let row = ((y as f32 + j * 0.5).max(TILE) / TILE) as usize - 1;
+        level.palette_at(col, row)
+    }
+
+    /// Bake one chunk of a tall map: every pixel that isn't in an open span is rock,
+    /// with a rim along floors and roofs (no surface arrays: tunnels cross each other).
+    fn bake_tall(&self, level: &Level, chunk: usize) -> Texture2D {
+        let w = CHUNK_W;
+        let h = level.height() as usize;
+        let mut px = vec![0u8; w * h * 4];
+        let pals: Vec<Pal> = (0..PALETTES.len()).map(pal).collect();
+        let x0 = chunk * CHUNK_W;
+        let lw = level.width as usize;
+        let mut open = vec![false; h];
+        for lx in 0..w {
+            let x = x0 + lx;
+            if x >= lw {
+                break;
+            }
+            for y in 0..h {
+                open[y] = level.span_at(x as f32 + 0.5, y as f32 + 0.5).is_some();
+            }
+            let col = x / TILE as usize;
+            let mut last_open: i32 = -1000; // y of the last open pixel above
+            for y in 0..h {
+                if open[y] {
+                    last_open = y as i32;
+                    continue;
+                }
+                let d = y as i32 - last_open - 1; // depth below a floor surface
+                let mut up = 1000; // distance to the open air below (roof depth)
+                for k in 1..8 {
+                    if y + k < h && open[y + k] {
+                        up = k as i32 - 1;
+                        break;
+                    }
+                }
+                let row = (y / TILE as usize).max(1) - 1;
+                let ch = level.tile(col, row.min(level.rows - 1));
+                let p = Self::pal_at2(level, x, y);
+                let c = if ch == '=' {
+                    metal_px(x, d.min(up + 5).max(0))
+                } else if d == 0 {
+                    pals[p].rim[0]
+                } else if d <= 2 || up == 0 {
+                    pals[p].rim[1]
+                } else if up <= 2 {
+                    pals[p].body[0]
+                } else {
+                    let v = if ch == '▲' || ch == '█' { 2 } else if up < d { 1 } else { 0 };
+                    let mut c = self.tex[p][v].at(x, y);
+                    if d < 7 {
+                        for k in 0..3 {
+                            c[k] = c[k].saturating_add(((7 - d) * 4) as u8);
+                        }
+                    }
+                    c
+                };
+                let i = (y * w + lx) * 4;
+                px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        self.bake_walls(level, chunk, &mut px, h);
+        let t = Texture2D::from_rgba8(w as u16, h as u16, &px);
+        t.set_filter(FilterMode::Nearest);
+        t
+    }
+
     /// Bake one chunk of land into RGBA texels.
     fn bake(&self, level: &Level, chunk: usize) -> Texture2D {
+        if level.tall {
+            return self.bake_tall(level, chunk);
+        }
         let w = CHUNK_W;
         let h = SCREEN_H as usize;
         let mut px = vec![0u8; w * h * 4];
@@ -183,7 +261,17 @@ impl Terrain {
                 }
             }
         }
-        // ---- interior metal walls (`%` tiles: the base maze) ----
+        self.bake_walls(level, chunk, &mut px, h);
+        let t = Texture2D::from_rgba8(w as u16, h as u16, &px);
+        t.set_filter(FilterMode::Nearest);
+        t
+    }
+
+    /// Interior metal walls (`%` tiles: the base maze) into a baked chunk.
+    fn bake_walls(&self, level: &Level, chunk: usize, px: &mut [u8], h: usize) {
+        let w = CHUNK_W;
+        let x0 = chunk * CHUNK_W;
+        let lw = level.width as usize;
         for lx in 0..w {
             let x = x0 + lx;
             if x >= lw {
@@ -225,9 +313,6 @@ impl Terrain {
                 }
             }
         }
-        let t = Texture2D::from_rgba8(w as u16, h as u16, &px);
-        t.set_filter(FilterMode::Nearest);
-        t
     }
 
     /// Make sure the chunks covering [x0, x1] exist, and drop ones far behind.
@@ -235,7 +320,7 @@ impl Terrain {
         let a = (x0.max(0.0) as usize) / CHUNK_W;
         let b = (x1.max(0.0) as usize) / CHUNK_W + 1; // one chunk of look-ahead
         for c in a..=b {
-            if c * CHUNK_W < level.ground_y.len() && !self.chunks.contains_key(&c) {
+            if c * CHUNK_W < level.width as usize && !self.chunks.contains_key(&c) {
                 let t = self.bake(level, c);
                 self.chunks.insert(c, t);
             }
@@ -245,16 +330,24 @@ impl Terrain {
     }
 
     pub fn draw_land(&self, cam_x: f32) {
+        self.draw_land_at(cam_x, 0.0);
+    }
+
+    /// Draws the baked land; on tall maps only the strip of it in view.
+    pub fn draw_land_at(&self, cam_x: f32, cam_y: f32) {
         let a = (cam_x.max(0.0) as usize) / CHUNK_W;
         let b = ((cam_x + SCREEN_W) as usize) / CHUNK_W;
         for c in a..=b {
             if let Some(t) = self.chunks.get(&c) {
+                let th = t.height();
+                let y0 = (cam_y - 2.0).clamp(0.0, th);
+                let y1 = (cam_y + SCREEN_H + 2.0).clamp(0.0, th);
                 draw_texture_ex(
                     t,
                     (c * CHUNK_W) as f32,
-                    0.0,
+                    y0,
                     WHITE,
-                    DrawTextureParams { dest_size: Some(vec2(CHUNK_W as f32, SCREEN_H)), ..Default::default() },
+                    DrawTextureParams { dest_size: Some(vec2(CHUNK_W as f32, y1 - y0)), source: Some(Rect::new(0.0, y0, CHUNK_W as f32, y1 - y0)), ..Default::default() },
                 );
             }
         }
@@ -263,6 +356,25 @@ impl Terrain {
     /// Draws the three parallax layers (sky, far hills, mid hills), crossfading the
     /// palette over 200 px after each section colour change. Drawn in world space.
     pub fn draw_sky(&self, level: &Level, cam_x: f32) {
+        self.draw_sky_at(level, cam_x, 0.0);
+    }
+
+    pub fn draw_sky_at(&self, level: &Level, cam_x: f32, cam_y: f32) {
+        if level.tall {
+            // the palette where the view's centre is (the mine, or the surface above it)
+            let col = ((cam_x + SCREEN_W / 2.0) / TILE) as usize;
+            let row = ((cam_y + SCREEN_H / 2.0) / TILE).max(1.0) as usize - 1;
+            let p = level.palette_at(col, row);
+            for (layer, speed) in [(0usize, 0.1f32), (1, 0.25), (2, 0.5)] {
+                let tex = &self.bg[p][layer];
+                let off = (cam_x * speed) % SCREEN_W;
+                for k in 0..2 {
+                    let x = cam_x - off + k as f32 * SCREEN_W;
+                    draw_texture_ex(tex, x.floor(), cam_y, WHITE, DrawTextureParams { dest_size: Some(vec2(SCREEN_W + 0.5, SCREEN_H)), ..Default::default() });
+                }
+            }
+            return;
+        }
         let centre = cam_x + SCREEN_W / 2.0;
         let col = ((centre / TILE) as usize).min(level.pal.len() - 1);
         let cur = level.pal[col];

@@ -54,6 +54,7 @@ pub enum HoistKind {
     Pilot,
     Cache,
     Fuel, // barrel stack (fuel depot option C): lifted with the crane
+    Gallium, // level 3's goal: a gallium canister
 }
 
 pub struct Site {
@@ -69,6 +70,10 @@ pub struct Site {
 
 pub struct Player {
     pub id: usize,
+    /// the little KX-M Midge (level 3) instead of the KX-2
+    pub small: bool,
+    /// 1 facing right, -1 facing left (the return leg of level 3)
+    pub face: f32,
     pub joined: bool,
     pub out: bool, // no lives left
     pub alive: bool,
@@ -115,6 +120,8 @@ impl Player {
     pub fn new(id: usize, cfg: &Cfg) -> Player {
         Player {
             id,
+            small: false,
+            face: 1.0,
             joined: false,
             out: false,
             alive: false,
@@ -155,14 +162,27 @@ impl Player {
 
     /// A local point on the ship (art px at scale 1) rotated by the tilt, in world px.
     pub fn local(&self, p: Vec2, scale: f32) -> Vec2 {
-        let a = self.tilt.to_radians();
+        let a = self.rot();
         let (s, c) = a.sin_cos();
-        let q = p * scale;
+        let mut q = p * scale;
+        if self.small {
+            // the Midge is about a third of the KX-2: its gun, winch and hitbox sit closer in
+            q = p * 0.4;
+        }
+        q.x *= self.face;
         vec2(self.x + q.x * c - q.y * s, self.y + q.x * s + q.y * c)
+    }
+
+    /// Drawn rotation: the tilt is nose-down positive, mirrored when facing left.
+    pub fn rot(&self) -> f32 {
+        self.tilt.to_radians() * self.face
     }
 
     /// Hitbox as (centre, half size).
     pub fn hitbox(&self, cfg: &Cfg) -> (Vec2, Vec2) {
+        if self.small {
+            return (vec2(self.x, self.y + 2.0), vec2(22.0, 8.0));
+        }
         (self.local(HITBOX_CENTRE, cfg.scale), vec2(cfg.hitbox_half.0, cfg.hitbox_half.1))
     }
 }
@@ -176,6 +196,8 @@ pub struct Bullet {
     pub vx: f32,
     pub vy: f32,
     pub dead: bool,
+    /// level 3's proton bolt (the only thing that breaks boulders)
+    pub proton: bool,
 }
 
 pub struct Bomb {
@@ -261,6 +283,17 @@ pub enum Kind {
     Bank,
     /// level 2 hot air balloon: drifts, doesn't shoot; shot down it falls and crushes what's below
     HotAir,
+    /// level 3 (the gallium mines): cave spider (hangs, drops on a thread, walks),
+    /// rolling boulder (proton bolts only), timed laser gate (roof to floor, can't be
+    /// destroyed), roof crusher (can't be destroyed), switch (opens the next gate),
+    /// web (a breakable block) and mine cart (rolls along its rail)
+    Spider,
+    Boulder,
+    Gate,
+    Crusher,
+    Switch,
+    Web,
+    Cart,
 }
 
 impl Kind {
@@ -288,6 +321,13 @@ impl Kind {
             Kind::Cone => (11.0, 9.0),
             Kind::Panel => (12.0, 11.0),
             Kind::Bank => (16.0, 24.0),
+            Kind::Spider => (24.0, 15.0),
+            Kind::Boulder => (21.0, 21.0),
+            Kind::Gate => (0.0, 0.0),
+            Kind::Crusher => (17.0, 14.0),
+            Kind::Switch => (8.0, 10.0),
+            Kind::Web => (12.0, 12.0),
+            Kind::Cart => (20.0, 12.0),
         }
     }
     fn score(self) -> i32 {
@@ -313,6 +353,12 @@ impl Kind {
             Kind::Cone => 150,
             Kind::Panel => 200,
             Kind::Bank => 0, // 10000 on its own when it blows
+            Kind::Spider => 250,
+            Kind::Boulder => 300,
+            Kind::Gate | Kind::Crusher => 0,
+            Kind::Switch => 500,
+            Kind::Web => 10,
+            Kind::Cart => 150,
         }
     }
     fn ground(self) -> bool {
@@ -364,6 +410,10 @@ pub struct Enemy {
 }
 
 impl Enemy {
+    fn pos(&self) -> Vec2 {
+        vec2(self.x, self.y)
+    }
+
     fn new(id: u32, kind: Kind, x: f32, y: f32) -> Enemy {
         Enemy {
             id,
@@ -400,7 +450,7 @@ impl Enemy {
     /// (Bombs still kill anything in one go.)
     fn armoured(&self) -> bool {
         match self.kind {
-            Kind::Tank | Kind::Truck | Kind::Turret | Kind::Tower | Kind::Flak | Kind::Radar | Kind::Pad | Kind::Rock | Kind::Bank => true,
+            Kind::Tank | Kind::Truck | Kind::Turret | Kind::Tower | Kind::Flak | Kind::Radar | Kind::Pad | Kind::Rock | Kind::Bank | Kind::Boulder => true,
             Kind::Rocket => self.state == 0, // still sitting on its pad
             _ => false,
         }
@@ -464,7 +514,7 @@ pub struct Walker {
 }
 
 /// Codes typed on the start screen: (level, code).
-pub const LEVEL_CODES: [(usize, &str); 1] = [(2, "4721")];
+pub const LEVEL_CODES: [(usize, &str); 2] = [(2, "4721"), (3, "8352")];
 
 const TAKEOFF_S: f32 = 3.0;
 const LAND_Y: f32 = 30.0; // heli centre above the ground when sitting on its wheels
@@ -474,6 +524,8 @@ const LAND_Y: f32 = 30.0; // heli centre above the ground when sitting on its wh
 #[derive(Clone, Copy, PartialEq)]
 pub enum Phase {
     Playing,
+    /// level 3: Commander Rhee's briefing at the Mars outpost (fire to launch)
+    Briefing(f32),
     /// level 2 start: lift off from the airbase pads
     Takeoff(f32),
     /// level 1 end: land at the airbase, pilots walk in, level code shown
@@ -519,6 +571,21 @@ pub struct Game {
     pub code_t: f32, // > 0 while the level 2 code is on show
     pub debug_bank: bool, // F4: blow up the laser bank (testing)
     pub cam_x: f32,
+    /// tall maps: the view's top edge, and how far along camera_path the view is
+    pub cam_y: f32,
+    pub path_s: f32,
+    pub sec_s: Vec<f32>,
+    pub hold_done: Vec<bool>,
+    /// 1 flying right, -1 on a leg that flies right to left
+    pub facing: f32,
+    /// the current camera leg's slope: 1 on a 45 degree dive, -1 climbing, 0 level
+    pub dive: f32,
+    pub gallium: usize,
+    pub goal_gallium: usize,
+    /// level 3 gate columns opening: (col, 0 shut .. 1 open)
+    pub doors: Vec<(usize, f32)>,
+    /// level 3: the KX-M Midge with its proton cannon
+    pub midge: bool,
     pub scroll_mul: f32,
     pub spawned: Vec<bool>,
     /// things in the base (section 6 on) that were destroyed: they stay gone after a restart
@@ -572,15 +639,16 @@ impl Game {
         let mut sites: Vec<Site> = level
             .things
             .iter()
-            .filter(|t| "@+pfU".contains(t.ch))
+            .filter(|t| "@+pfU$".contains(t.ch))
             .map(|t| Site {
                 kind: match t.ch {
                     '@' | 'p' => HoistKind::Pilot,
                     '+' => HoistKind::Cache,
+                    '$' => HoistKind::Gallium,
                     _ => HoistKind::Fuel,
                 },
                 x: t.x(),
-                y: level.ground(t.x()),
+                y: level.ground_at(t.x(), t.y()),
                 done: false,
                 lift: 0.0,
                 var: t.col % 2,
@@ -592,7 +660,7 @@ impl Game {
         let fuel_kinds = fuel_variants(level);
         for (i, t) in level.things.iter().enumerate() {
             if fuel_kinds[i] == Some(2) {
-                sites.push(Site { kind: HoistKind::Fuel, x: t.x(), y: level.ground(t.x()), done: false, lift: 0.0, var: 0, two_only: false });
+                sites.push(Site { kind: HoistKind::Fuel, x: t.x(), y: level.ground_at(t.x(), t.y()), done: false, lift: 0.0, var: 0, two_only: false });
             }
         }
         sites.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -618,8 +686,8 @@ impl Game {
             mates: Vec::new(),
             mate_shots: Vec::new(),
             walkers: Vec::new(),
-            pads: level.things_of('_').map(|t| vec2(t.x(), level.ground(t.x()))).collect(),
-            buildings: level.things_of('B').map(|t| vec2(t.x(), level.ground(t.x()))).collect(),
+            pads: level.things_of('_').map(|t| vec2(t.x(), level.ground_at(t.x(), t.y()))).collect(),
+            buildings: level.things_of('B').map(|t| vec2(t.x(), level.ground_at(t.x(), t.y()))).collect(),
             storms: level
                 .things_of('≡')
                 .enumerate()
@@ -632,6 +700,16 @@ impl Game {
             code_t: 0.0,
             debug_bank: false,
             cam_x: 0.0,
+            cam_y: 0.0,
+            path_s: 0.0,
+            sec_s: Vec::new(),
+            hold_done: vec![false; level.hold_cols.len()],
+            facing: 1.0,
+            dive: 0.0,
+            gallium: 0,
+            goal_gallium: level.goal_gallium,
+            doors: Vec::new(),
+            midge: level.ship_midge,
             scroll_mul: 1.0,
             spawned: vec![false; level.things.len()],
             gone: vec![false; level.things.len()],
@@ -649,8 +727,15 @@ impl Game {
             hiscore,
             god: false,
         };
+        if level.tall {
+            g.setup_path_sections(level);
+        }
+
         g.players[0].joined = true;
         g.players[1].joined = two_players;
+        for p in g.players.iter_mut() {
+            p.small = g.midge;
+        }
         // Optional debug start column (TK_START_SECTION=1..5) for testing.
         if let Some(s) = crate::platform::option("TK_START_SECTION") {
             if let Ok(n) = s.parse::<usize>() {
@@ -658,7 +743,14 @@ impl Game {
             }
         }
         g.god = crate::platform::option("TK_GOD").is_some();
+        if let Some(n) = crate::platform::option("TK_GALLIUM").and_then(|s| s.parse::<usize>().ok()) {
+            g.gallium = n; // test: start already holding n gallium canisters
+        }
         g.restart_at_checkpoint(level);
+        if level.briefing.is_some() && g.checkpoint == 0 {
+            g.phase = Phase::Briefing(0.0);
+            g.message = None;
+        }
         g.players[0].laser = crate::platform::option("TK_LASER").is_some(); // test: start with the laser
         if let Some(sc) = carry {
             for i in 0..2 {
@@ -694,6 +786,13 @@ impl Game {
                 p.laser_green = true;
             }
         }
+        if g.midge {
+            // the Midge has its proton cannon only
+            for p in g.players.iter_mut() {
+                p.laser = false;
+                p.laser_green = false;
+            }
+        }
         g
     }
 
@@ -717,6 +816,102 @@ impl Game {
         }
     }
 
+    /// Length of the camera path (each leg counts its longer side, so a 45 degree leg
+    /// moves both ways at the scroll speed).
+    fn path_len(level: &Level) -> f32 {
+        level.camera_path.windows(2).map(|w| (w[1].x - w[0].x).abs().max((w[1].y - w[0].y).abs())).sum()
+    }
+
+    /// View top-left at distance s along the path, and that leg's direction (sign x, sign y).
+    pub fn path_at(level: &Level, s: f32) -> (Vec2, Vec2) {
+        let mut left = s.max(0.0);
+        for w in level.camera_path.windows(2) {
+            let d = w[1] - w[0];
+            let len = d.x.abs().max(d.y.abs());
+            if left <= len || len <= 0.0 {
+                let t = if len > 0.0 { left / len } else { 0.0 };
+                return (w[0] + d * t.min(1.0), vec2(d.x.signum() * (d.x != 0.0) as i32 as f32, d.y.signum() * (d.y != 0.0) as i32 as f32));
+            }
+            left -= len;
+        }
+        let n = level.camera_path.len();
+        let last = level.camera_path.last().copied().unwrap_or(Vec2::ZERO);
+        let d = if n >= 2 { last - level.camera_path[n - 2] } else { vec2(1.0, 0.0) };
+        (last, vec2(d.x.signum(), 0.0))
+    }
+
+    /// Tall maps: where along the path each section starts. Marker digits count when
+    /// the camera first reaches their column; the return-leg stages (stages_back) when
+    /// the view's centre comes closest to their spot.
+    fn setup_path_sections(&mut self, level: &Level) {
+        let total = Self::path_len(level);
+        let mut secs = Vec::new();
+        let mut sec_s = Vec::new();
+        for &(col, n) in &self.sections {
+            let x = col as f32 * TILE;
+            let mut s = 0.0;
+            while s < total && Self::path_at(level, s).0.x + SCREEN_W * 0.25 < x {
+                s += 4.0;
+            }
+            secs.push((col, n));
+            sec_s.push(s);
+        }
+        for &(col, row) in &level.stages_back {
+            let target = vec2(col as f32 * TILE, (row + 1) as f32 * TILE);
+            let (mut best, mut bd) = (0.0, f32::MAX);
+            let mut s = sec_s.last().copied().unwrap_or(0.0);
+            while s < total {
+                let c = Self::path_at(level, s).0 + vec2(SCREEN_W / 2.0, SCREEN_H / 2.0);
+                let d = c.distance(target);
+                if d < bd {
+                    bd = d;
+                    best = s;
+                }
+                s += 4.0;
+            }
+            secs.push((col, secs.len() as u32 + 1));
+            sec_s.push((best - SCREEN_W * 0.3).max(0.0));
+        }
+        self.sections = secs;
+        self.sec_s = sec_s;
+    }
+
+    /// Tall maps: the camera follows the path at the scroll speed, holding before each
+    /// laser gate until a player is through it. Returns how far the view moved.
+    fn scroll_path(&mut self, level: &Level, speed: f32, dt: f32) -> Vec2 {
+        let old = vec2(self.cam_x, self.cam_y);
+        let total = Self::path_len(level);
+        let mut s = (self.path_s + speed * dt).min(total);
+        // `|` holds: the marker stops a little right of the view centre; let go once a
+        // player has flown 8 tiles past it
+        self.held = false;
+        for (k, &c) in level.hold_cols.iter().enumerate() {
+            if self.hold_done[k] {
+                continue;
+            }
+            let hx = c as f32 * TILE;
+            if self.players.iter().any(|p| p.alive && p.x > hx + 8.0 * TILE) {
+                self.hold_done[k] = true;
+                continue;
+            }
+            let (pos, dir) = Self::path_at(level, s);
+            if dir.x > 0.0 && pos.x + SCREEN_W * 0.55 > hx && self.cam_x < hx {
+                // back off to the hold point
+                while s > self.path_s && Self::path_at(level, s).0.x + SCREEN_W * 0.55 > hx {
+                    s -= 1.0;
+                }
+                self.held = true;
+            }
+        }
+        self.path_s = s.max(self.path_s);
+        let (pos, dir) = Self::path_at(level, self.path_s);
+        self.cam_x = pos.x;
+        self.cam_y = pos.y;
+        self.facing = if dir.x < 0.0 { -1.0 } else { 1.0 };
+        self.dive = dir.y;
+        vec2(self.cam_x, self.cam_y) - old
+    }
+
     fn checkpoint_cam(&self, level: &Level) -> f32 {
         let col = self.sections.get(self.checkpoint).map(|s| s.0).unwrap_or(0);
         (col as f32 * TILE - 60.0).clamp(0.0, level.width - SCREEN_W)
@@ -725,6 +920,18 @@ impl Game {
     /// Clears the screen and puts the players back at the current checkpoint.
     fn restart_at_checkpoint(&mut self, level: &Level) {
         self.cam_x = self.checkpoint_cam(level);
+        if level.tall {
+            self.path_s = if self.checkpoint == 0 { 0.0 } else { (self.sec_s.get(self.checkpoint).copied().unwrap_or(0.0) - 3.0 * TILE).max(0.0) };
+            let (pos, dir) = Self::path_at(level, self.path_s);
+            self.cam_x = pos.x;
+            self.cam_y = pos.y;
+            self.facing = if dir.x < 0.0 { -1.0 } else { 1.0 };
+            self.dive = dir.y;
+            // holds already behind the camera stay let go
+            for (k, &c) in level.hold_cols.iter().enumerate() {
+                self.hold_done[k] = (c as f32 * TILE) < self.cam_x + SCREEN_W * 0.5 || self.path_s > 0.0 && self.facing < 0.0;
+            }
+        }
         self.enemies.clear();
         self.swarms.clear();
         self.shots.clear();
@@ -742,12 +949,13 @@ impl Game {
             }
         }
         for (i, t) in level.things.iter().enumerate() {
-            self.spawned[i] = t.x() < self.cam_x + 8.0 || self.gone[i];
+            self.spawned[i] = if level.tall { self.gone[i] } else { t.x() < self.cam_x + 8.0 || self.gone[i] };
         }
         self.radio_next = level.radios.iter().filter(|r| (r.0 as f32) * TILE < self.cam_x + SCREEN_W * 0.5).count();
         for i in 0..2 {
             if self.players[i].joined && !self.players[i].out {
-                self.respawn(i, level, 130.0 + 40.0 * i as f32);
+                let sx = if self.facing < 0.0 { SCREEN_W - 130.0 - 40.0 * i as f32 } else { 130.0 + 40.0 * i as f32 };
+                self.respawn(i, level, sx);
             }
         }
         let n = self.sections.get(self.checkpoint).map(|s| s.1).unwrap_or(1);
@@ -755,11 +963,22 @@ impl Game {
     }
 
     fn safe_y(&self, level: &Level, x: f32) -> f32 {
-        let top = level.ceil(x).max(HUD_H);
-        let bot = level.ground(x);
+        // tall maps: the open air nearest the middle of the view at this x
+        let mut ry = self.cam_y + SCREEN_H * 0.5;
+        if level.tall {
+            for k in 0..120 {
+                let d = (k / 2) as f32 * 6.0 * if k % 2 == 0 { 1.0 } else { -1.0 };
+                if !level.solid(x, ry + d) {
+                    ry += d;
+                    break;
+                }
+            }
+        }
+        let top = level.ceil_at(x, ry).max(self.cam_y + HUD_H);
+        let bot = level.ground_at(x, ry).min(self.cam_y + SCREEN_H);
         let mut y = (top + bot) / 2.0;
         // in open country fly a bit above the middle
-        if level.ceil(x) <= 0.0 {
+        if level.ceil_at(x, ry) <= 0.0 {
             y = y.min(bot - 120.0).max(top + 60.0);
         }
         // inside the base maze: find the nearest open gap at least 60 px tall
@@ -787,6 +1006,7 @@ impl Game {
         p.y = y;
         p.fuel = 1.0;
         p.invuln = invuln;
+        p.face = self.facing;
         p.tilt = 0.0;
         p.hoist = None;
         p.reload_t = 10.0;
@@ -828,6 +1048,9 @@ impl Game {
     }
 
     fn current_section(&self) -> usize {
+        if !self.sec_s.is_empty() {
+            return self.sec_s.iter().rposition(|&s| s <= self.path_s).unwrap_or(0);
+        }
         let centre = self.cam_x + SCREEN_W / 2.0;
         self.sections.iter().rposition(|s| s.0 as f32 * TILE <= centre).unwrap_or(0)
     }
@@ -896,6 +1119,10 @@ impl Game {
                 self.fx.update(dt);
                 return;
             }
+            Phase::Briefing(t) => {
+                self.phase = Phase::Briefing(t + dt);
+                return;
+            }
             Phase::Landing(t) => {
                 self.phase = Phase::Landing(t + dt);
                 self.update_landing(t + dt, dt);
@@ -918,6 +1145,7 @@ impl Game {
         // ---- forced scroll ----
         // how hard each player pushes left/right: keys, or where the mouse / finger target is
         let cam = self.cam_x;
+        let cy = self.cam_y;
         let push = |p: &Player, i: &Input| match i.mouse {
             Some(m) => ((m.x + cam - p.x) / 40.0).clamp(-1.0, 1.0),
             None => i.mx,
@@ -941,18 +1169,29 @@ impl Game {
             _ => max_cam,
         };
         let old = self.cam_x;
-        self.cam_x = (self.cam_x + speed * dt).min(limit).max(old);
-        self.held = self.gate_t < 1.0 && limit < max_cam && self.cam_x >= limit - 0.5;
-        let scroll_dx = self.cam_x - old;
+        let scroll_d = if level.tall {
+            let d = self.scroll_path(level, speed, dt);
+            if self.path_s >= Self::path_len(level) - 0.5 && self.phase == Phase::Playing {
+                self.start_landing();
+                return;
+            }
+            d
+        } else {
+            self.cam_x = (self.cam_x + speed * dt).min(limit).max(old);
+            self.held = self.gate_t < 1.0 && limit < max_cam && self.cam_x >= limit - 0.5;
+            vec2(self.cam_x - old, 0.0)
+        };
+        let scroll_dx = scroll_d.x;
+        let scroll_dy = scroll_d.y;
         // level 1 ends at the airbase: land on the pads
         // level 2 ends at a friendly base too (its last two pads are past the start four)
         let landing = if self.level_no == 1 { self.bank_dead && self.pads.len() >= 4 } else { self.pads.len() >= 6 };
-        if landing && self.cam_x >= max_cam - 0.5 {
+        if !level.tall && landing && self.cam_x >= max_cam - 0.5 {
             self.start_landing();
             return;
         }
         // level 2 (preview) ends at the end of its map
-        if self.level_no >= 2 && self.cam_x >= max_cam - 0.5 {
+        if !level.tall && self.level_no >= 2 && self.cam_x >= max_cam - 0.5 {
             self.phase = Phase::Clear(0.0);
             for p in self.players.iter_mut() {
                 if p.joined && p.alive {
@@ -970,11 +1209,16 @@ impl Game {
             let n = self.sections[sec].1;
             self.message = Some((format!("SECTION {n}"), 2.0));
             self.sfx("checkpoint", 0.7);
+            if level.tall && sec + 1 == self.sections.len() {
+                if let Some(m) = &level.radio_back {
+                    self.radio = Some((m.clone(), 0.0));
+                }
+            }
         }
 
         // ---- players ----
         for i in 0..2 {
-            self.update_player(level, i, inputs[i], scroll_dx, dt);
+            self.update_player(level, i, inputs[i], vec2(scroll_dx, scroll_dy), dt);
         }
 
         self.spawn(level);
@@ -982,6 +1226,9 @@ impl Game {
         self.update_swarms(dt);
         self.update_enemies(level, dt);
         self.update_air(level, dt);
+        if level.tall {
+            self.update_mine(level, dt);
+        }
         // debug / tests: TK_BANK_DOWN blows the laser bank as soon as it is on screen
         if self.debug_bank || crate::platform::option("TK_BANK_DOWN").is_some() {
             if let Some(k) = self.enemies.iter().position(|e| e.kind == Kind::Bank && !e.dead && e.x < self.cam_x + SCREEN_W) {
@@ -1001,7 +1248,9 @@ impl Game {
 
         // remove what scrolled away
         let cam = self.cam_x;
-        self.enemies.retain(|e| !e.dead && e.x > cam - 200.0 && e.x < cam + SCREEN_W + 900.0 && e.y < 700.0 && e.y > -300.0);
+        let cy = self.cam_y;
+        let cy = self.cam_y;
+        self.enemies.retain(|e| !e.dead && e.x > cam - 200.0 && e.x < cam + SCREEN_W + 900.0 && e.y < cy + 700.0 && e.y > cy - 300.0);
         self.bullets.retain(|b| !b.dead);
         self.bombs.retain(|b| !b.dead);
         self.shots.retain(|s| !s.dead);
@@ -1012,9 +1261,12 @@ impl Game {
         }
     }
 
-    fn update_player(&mut self, level: &Level, i: usize, inp: Input, scroll_dx: f32, dt: f32) {
+    fn update_player(&mut self, level: &Level, i: usize, inp: Input, scroll_d: Vec2, dt: f32) {
+        let scroll_dx = scroll_d.x;
+        let (facing, dive, midge) = (self.facing, self.dive, self.midge);
         let cfg = self.cfg.clone();
         let cam = self.cam_x;
+        let cy = self.cam_y;
         let held = self.held;
         let p = &mut self.players[i];
         if !p.joined || !p.alive {
@@ -1027,6 +1279,12 @@ impl Game {
         p.reload_t += dt;
         p.muzzle_t -= dt;
         p.x += scroll_dx;
+        p.y += scroll_d.y;
+        // turning round where the camera turns (the return leg flies right to left)
+        if p.face != facing {
+            p.face = facing;
+            p.tilt = 0.0;
+        }
 
         if p.falling {
             // out of fuel: drop like a stone, nose down
@@ -1039,7 +1297,7 @@ impl Game {
         // input -> movement (direct, no inertia)
         let (mut mx, mut my) = (inp.mx, inp.my);
         if let Some(m) = inp.mouse {
-            let d = vec2(m.x + cam - p.x, m.y - p.y);
+            let d = vec2(m.x + cam - p.x, m.y + cy - p.y);
             let len = d.length();
             if len > 4.0 {
                 let sp = (len * 6.0).min(cfg.mouse_speed);
@@ -1057,14 +1315,26 @@ impl Game {
         p.x += mx * cfg.speed_x * dt;
         p.y += my * cfg.speed_y * dt;
         p.move_x = mx;
-        let half_w = 64.0 * cfg.scale;
+        let half_w = if p.small { 34.0 } else { 64.0 * cfg.scale };
         // the whole screen is open while the camera waits at the laser bank
-        let fwd = if held { cam + SCREEN_W - half_w } else { cam + SCREEN_W * cfg.forward_limit };
-        p.x = p.x.clamp(cam + half_w, fwd.max(cam + half_w));
-        p.y = p.y.clamp(HUD_H + 26.0 * cfg.scale, SCREEN_H - 10.0);
-        // visual tilt eases in and out
-        let target = mx.clamp(-1.0, 1.0) * cfg.tilt_deg;
-        p.tilt += (target - p.tilt) * (dt * 10.0).min(1.0);
+        if facing > 0.0 {
+            let fwd = if held { cam + SCREEN_W - half_w } else { cam + SCREEN_W * cfg.forward_limit };
+            p.x = p.x.clamp(cam + half_w, fwd.max(cam + half_w));
+        } else {
+            // flying right to left: the limits are mirrored
+            let fwd = if held { cam + half_w } else { cam + SCREEN_W * (1.0 - cfg.forward_limit) };
+            p.x = p.x.clamp(fwd.min(cam + SCREEN_W - half_w), cam + SCREEN_W - half_w);
+        }
+        let top = if p.small { 14.0 } else { 26.0 * cfg.scale };
+        p.y = p.y.clamp(cy + HUD_H + top, cy + SCREEN_H - 10.0);
+        // visual tilt eases in and out (nose down is positive, whichever way we face)
+        let fwd_in = mx * facing;
+        let mut target = fwd_in.clamp(-1.0, 1.0) * cfg.tilt_deg;
+        // 45 degree dives: forward + down tips the nose 60 degrees down
+        if dive > 0.0 && fwd_in > 0.3 && my > 0.3 {
+            target = 60.0;
+        }
+        p.tilt += (target - p.tilt) * (dt * if target.abs() > 30.0 || p.tilt.abs() > 30.0 { 6.0 } else { 10.0 }).min(1.0);
 
         // fuel never stops falling
         p.fuel -= dt / cfg.fuel_tank_s;
@@ -1120,11 +1390,11 @@ impl Game {
             // laser: instant beam along the ship's tilt (like the bullets) to the first
             // target or terrain. `s` is the distance along the beam.
             let a = p.tilt.to_radians();
-            let dir = vec2(a.cos(), a.sin());
+            let dir = vec2(a.cos() * p.face, a.sin());
             let mut end_s = 0.0;
             while end_s < 1200.0 {
                 let q = tip + dir * end_s;
-                if q.x > cam + SCREEN_W || q.y < HUD_H || q.y > SCREEN_H || level.solid(q.x, q.y) {
+                if q.x > cam + SCREEN_W || q.x < cam || q.y < cy + HUD_H || q.y > cy + SCREEN_H || level.solid(q.x, q.y) {
                     break;
                 }
                 end_s += 3.0;
@@ -1172,8 +1442,33 @@ impl Game {
         } else if inp.fire && p.fire_cd <= 0.0 {
             let mine = self.bullets.iter().filter(|b| b.owner == i).count();
             if mine < cfg.max_bullets {
-                let a = p.tilt.to_radians();
-                self.bullets.push(Bullet { owner: i, x: tip.x, y: tip.y, vx: a.cos() * cfg.bullet_speed, vy: a.sin() * cfg.bullet_speed, dead: false });
+                let mut a = p.tilt.to_radians();
+                let (mut from, mut speed) = (tip, cfg.bullet_speed);
+                if midge {
+                    // proton cannon: pull back fires 35 degrees up, push forward 35 down; level,
+                    // the bolt bends up to 5 degrees toward the nearest enemy ahead
+                    from = vec2(p.x + 30.0 * p.face, p.y + 2.0);
+                    speed = cfg.bullet_speed * 1.15;
+                    let push = mx * p.face;
+                    a = if push < -0.3 {
+                        -35f32.to_radians()
+                    } else if push > 0.3 {
+                        35f32.to_radians()
+                    } else {
+                        let face = p.face;
+                        let near = self
+                            .enemies
+                            .iter()
+                            .filter(|e| !e.dead && (e.x - from.x) * face > 20.0 && (e.x - from.x).abs() < 700.0)
+                            .min_by(|q, r| q.pos().distance(from).total_cmp(&r.pos().distance(from)));
+                        match near {
+                            Some(e) => (e.y - from.y).atan2((e.x - from.x).abs()).clamp(-5f32.to_radians(), 5f32.to_radians()),
+                            None => 0.0,
+                        }
+                    };
+                }
+                let p = &mut self.players[i];
+                self.bullets.push(Bullet { owner: i, x: from.x, y: from.y, vx: a.cos() * speed * p.face, vy: a.sin() * speed, dead: false, proton: midge });
                 p.fire_cd = cfg.fire_interval;
                 p.fuel -= cfg.fuel_per_shot; // every bullet and bomb burns a little fuel
                 p.muzzle_t = 0.05;
@@ -1184,7 +1479,7 @@ impl Game {
         // ---- bombs ----
         let p = &mut self.players[i];
         let mount_ready = p.reload_t >= cfg.reload_delay + cfg.reload_time;
-        if inp.bomb && mount_ready && self.bombs.iter().filter(|b| b.owner == i).count() < cfg.bomb_max {
+        if inp.bomb && !midge && mount_ready && self.bombs.iter().filter(|b| b.owner == i).count() < cfg.bomb_max {
             let m = p.local(BOMB_MOUNT, cfg.scale);
             let v = mx.clamp(-1.0, 1.0);
             let theta = cfg.bomb_angle_stopped + (cfg.bomb_angle_forward - cfg.bomb_angle_stopped) * v.max(0.0)
@@ -1194,10 +1489,10 @@ impl Game {
             // landing point: march along the line at theta from vertical until it meets ground
             let (s, c) = theta.to_radians().sin_cos();
             let mut d = 0.0;
-            let mut land = vec2(m.x, level.ground(m.x));
+            let mut land = vec2(m.x, level.ground_at(m.x, m.y));
             while d < 900.0 {
                 let q = vec2(m.x + s * d, m.y + c * d);
-                if q.y >= level.ground(q.x) {
+                if q.y >= level.ground_at(q.x, q.y) {
                     land = q;
                     break;
                 }
@@ -1258,6 +1553,12 @@ impl Game {
                             self.message = Some(("FUEL LIFTED  TANK FULL".into(), 2.0));
                             self.sfx_queue.push(("fuel-up", 0.8));
                         }
+                        HoistKind::Gallium => {
+                            p.score += 1500;
+                            self.gallium += 1;
+                            self.message = Some((format!("GALLIUM {}  OF {}", self.gallium, level.goal_gallium), 2.0));
+                            self.sfx_queue.push(("extra-life", 0.7));
+                        }
                     }
                 } else {
                     p.hoist = Some((s, t));
@@ -1292,14 +1593,20 @@ impl Game {
                 continue;
             }
             let t = &level.things[i];
-            if t.x() > edge {
+            if level.tall {
+                // tall maps: whatever comes into a margin round the view, from any side
+                let (x, y) = (t.x(), t.y());
+                if x < self.cam_x - 64.0 || x > edge || y < self.cam_y - 90.0 || y > self.cam_y + SCREEN_H + 90.0 {
+                    continue;
+                }
+            } else if t.x() > edge {
                 break; // things are sorted by column
             }
             self.spawned[i] = true;
             let (x, y) = (t.x(), t.y());
             let id = self.new_id();
             let on_ground = |k: Kind| {
-                let mut e = Enemy::new(id, k, x, level.ground(x) - k.half().1);
+                let mut e = Enemy::new(id, k, x, level.ground_at(x, t.y()) - k.half().1);
                 e.oy = e.y;
                 e
             };
@@ -1326,17 +1633,17 @@ impl Game {
                 'T' | 'V' => {
                     let k = if t.ch == 'T' { Kind::Tank } else { Kind::Truck };
                     let mut e = on_ground(k);
-                    e.range = self.drive_range(level, x);
+                    e.range = self.drive_range(level, x, y);
                     Some(e)
                 }
                 'C' => {
-                    let mut e = Enemy::new(id, Kind::Turret, x, level.ceil(x).max(TILE) + 10.0);
+                    let mut e = Enemy::new(id, Kind::Turret, x, level.ceil_at(x, t.y()).max(TILE) + 10.0);
                     e.var = gen_range(0, 3);
                     e.aim = 2.2; // barrel pointing down and back
                     Some(e)
                 }
                 'K' => {
-                    let mut e = Enemy::new(id, Kind::Rock, x, level.ceil(x).max(TILE) + 11.0);
+                    let mut e = Enemy::new(id, Kind::Rock, x, level.ceil_at(x, t.y()).max(TILE) + 11.0);
                     e.var = gen_range(0, 3);
                     Some(e)
                 }
@@ -1346,6 +1653,40 @@ impl Game {
                     Some(e)
                 }
                 'O' => Some(Enemy::new(id, Kind::Balloon, x, y)),
+                'N' => {
+                    // hangs curled up under the roof until a ship comes close
+                    let mut e = Enemy::new(id, Kind::Spider, x, level.ceil_at(x, y).max(TILE) + 16.0);
+                    e.oy = e.y;
+                    Some(e)
+                }
+                'E' => {
+                    let mut e = Enemy::new(id, Kind::Boulder, x, level.ground_at(x, y) - 21.0);
+                    e.oy = e.y;
+                    Some(e)
+                }
+                'I' => {
+                    // roof and floor emitters; the beam cycles on, warns, then goes off
+                    let mut e = Enemy::new(id, Kind::Gate, x, y);
+                    e.oy = level.ceil_at(x, y);
+                    e.dist = level.ground_at(x, y);
+                    e.t = (t.col % 5) as f32 * 0.6;
+                    Some(e)
+                }
+                'q' => {
+                    let mut e = Enemy::new(id, Kind::Crusher, x, y);
+                    e.oy = level.ceil_at(x, y);
+                    e.dist = level.ground_at(x, y);
+                    e.t = (t.col % 4) as f32 * 0.7;
+                    Some(e)
+                }
+                's' => Some(Enemy::new(id, Kind::Switch, x, y)),
+                'w' => Some(Enemy::new(id, Kind::Web, x, y)),
+                'v' => {
+                    let mut e = Enemy::new(id, Kind::Cart, x, level.ground_at(x, y) - 12.0);
+                    e.range = self.drive_range(level, x, y);
+                    e.vx = 90.0;
+                    Some(e)
+                }
                 'A' => {
                     let mut e = Enemy::new(id, Kind::HotAir, x, y);
                     e.var = (t.col * 7 + t.row) % 4; // envelope design
@@ -1380,7 +1721,7 @@ impl Game {
                             top -= 2.0;
                         }
                         let mut bot = y;
-                        while bot < SCREEN_H && !level.solid(x, bot + 2.0) {
+                        while bot < level.height() && !level.solid(x, bot + 2.0) {
                             bot += 2.0;
                         }
                         let mut e = Enemy::new(id, Kind::Bank, x, (top + bot) / 2.0);
@@ -1423,17 +1764,17 @@ impl Game {
                 t.ox = t.x;
                 t.oy = t.y;
                 let room = (-20..=20).step_by(10).all(|d| !level.solid(t.x + d as f32, t.y) && !level.solid(t.x, t.y + d as f32));
-                (room && t.y > HUD_H + 20.0).then_some(t)
+                (room && t.y > self.cam_y + HUD_H + 20.0).then_some(t)
             }
             Kind::Rocket | Kind::Flak | Kind::Tower | Kind::Tank | Kind::Truck => {
                 for dx in [55.0, -55.0, 90.0, -90.0] {
                     let nx = e.x + dx;
-                    let flat = (level.ground(nx) - level.ground(e.x)).abs() < 4.0 && level.slope_deg(nx).abs() < 12.0;
+                    let flat = (level.ground_at(nx, e.y) - level.ground_at(e.x, e.y)).abs() < 4.0 && level.slope_deg_at(nx, e.y).abs() < 12.0;
                     let free = self.enemies.iter().all(|o| o.dead || (o.x - nx).abs() > 40.0 || (o.y - e.y).abs() > 40.0);
                     if flat && free && level.col_at(nx).gtype == level.col_at(e.x).gtype {
                         t.x = nx;
                         t.ox = nx;
-                        t.y = level.ground(nx) - e.kind.half().1;
+                        t.y = level.ground_at(nx, e.y) - e.kind.half().1;
                         t.oy = t.y;
                         return Some(t);
                     }
@@ -1443,7 +1784,7 @@ impl Game {
             Kind::Turret => {
                 for dx in [55.0, -55.0] {
                     let nx = e.x + dx;
-                    if (level.ceil(nx) - level.ceil(e.x)).abs() < 3.0 && level.ceil(nx) > 0.0 {
+                    if (level.ceil_at(nx, e.y) - level.ceil_at(e.x, e.y)).abs() < 3.0 && level.ceil_at(nx, e.y) > 0.0 {
                         t.x = nx;
                         t.ox = nx;
                         return Some(t);
@@ -1512,14 +1853,14 @@ impl Game {
     }
 
     /// How far a tank/truck can drive from x: flat-ish ground, no cliffs or steep slopes.
-    fn drive_range(&self, level: &Level, x: f32) -> (f32, f32) {
-        let ok = |xx: f32| level.slope_deg(xx).abs() <= self.cfg.tank_slope && level.col_at(xx).gtype != '█';
+    fn drive_range(&self, level: &Level, x: f32, y: f32) -> (f32, f32) {
+        let ok = |xx: f32| level.slope_deg_at(xx, y).abs() <= self.cfg.tank_slope && level.col_at(xx).gtype != '█';
         let mut a = x;
-        while a > x - 260.0 && ok(a - 4.0) && (level.ground(a - 4.0) - level.ground(a)).abs() < 3.0 {
+        while a > x - 260.0 && ok(a - 4.0) && (level.ground_at(a - 4.0, y) - level.ground_at(a, y)).abs() < 3.0 {
             a -= 4.0;
         }
         let mut b = x;
-        while b < x + 260.0 && ok(b + 4.0) && (level.ground(b + 4.0) - level.ground(b)).abs() < 3.0 {
+        while b < x + 260.0 && ok(b + 4.0) && (level.ground_at(b + 4.0, y) - level.ground_at(b, y)).abs() < 3.0 {
             b += 4.0;
         }
         (a + 20.0, (b - 20.0).max(a + 20.0))
@@ -1530,6 +1871,7 @@ impl Game {
     fn update_swarms(&mut self, dt: f32) {
         let cfg = &self.cfg;
         let cam = self.cam_x;
+        let cy = self.cam_y;
         let players: Vec<(f32, f32, bool)> = self.players.iter().map(|p| (p.x, p.y, p.alive && !self.hidden[p.id])).collect();
         for s in &mut self.swarms {
             if s.kind != Kind::Whirler {
@@ -1566,6 +1908,8 @@ impl Game {
     fn update_enemies(&mut self, level: &Level, dt: f32) {
         let cfg = self.cfg.clone();
         let cam = self.cam_x;
+        let cy = self.cam_y;
+        let cam_y = self.cam_y;
         let flak_off: Vec<(f32, f32)> = self.radar_off.clone();
         let time = self.time;
         let mut new_shots: Vec<Shot> = Vec::new();
@@ -1610,6 +1954,8 @@ impl Game {
             };
             match e.kind {
                 Kind::Fuel | Kind::Radar => {}
+                // level 3's mine hazards move in update_mine
+                Kind::Spider | Kind::Boulder | Kind::Gate | Kind::Crusher | Kind::Switch | Kind::Web | Kind::Cart => {}
                 Kind::Rocket => {
                     if e.state == 0 {
                         let ahead = e.x - px;
@@ -1621,7 +1967,7 @@ impl Game {
                     } else {
                         e.vy -= cfg.rocket_accel * dt;
                         e.y += e.vy * dt;
-                        if e.y < -60.0 || (level.ceil(e.x) > 0.0 && e.y - 11.0 <= level.ceil(e.x)) {
+                        if e.y < -60.0 || (level.ceil_at(e.x, e.y) > 0.0 && e.y - 11.0 <= level.ceil_at(e.x, e.y)) {
                             kills.push(k);
                         }
                     }
@@ -1629,7 +1975,7 @@ impl Game {
                 Kind::Tank | Kind::Truck => {
                     let is_tank = e.kind == Kind::Tank;
                     e.flip = dx > 0.0; // face the player
-                    let slope = level.slope_deg(e.x);
+                    let slope = level.slope_deg_at(e.x, e.y);
                     // effective barrel elevations given the ground tilt
                     let tilt = if e.flip { slope } else { -slope };
                     let elevs: Vec<f32> = if is_tank { cfg.tank_elev.clone() } else { vec![cfg.truck_elev] };
@@ -1679,7 +2025,7 @@ impl Game {
                             sounds.push(("rocket-launch", 0.4));
                         }
                     }
-                    e.y = level.ground(e.x) - e.kind.half().1;
+                    e.y = level.ground_at(e.x, e.y) - e.kind.half().1;
                     e.ang = -slope.to_radians();
                 }
                 Kind::Tower => {
@@ -1731,7 +2077,7 @@ impl Game {
                 Kind::Drone => {
                     if e.state == 0 {
                         e.y -= cfg.drone_climb * dt;
-                        if (e.y - py).abs() < cfg.drone_tol || e.y < py || e.y < HUD_H + 20.0 {
+                        if (e.y - py).abs() < cfg.drone_tol || e.y < py || e.y < cy + HUD_H + 20.0 {
                             e.state = 1;
                             e.vx = if dx < 0.0 { -cfg.drone_speed } else { cfg.drone_speed };
                             e.flip = dx > 0.0;
@@ -1759,8 +2105,8 @@ impl Game {
                         for _ in 0..12 {
                             let rx = gen_range(0.35, 0.92) * SCREEN_W;
                             let wx = cam + rx;
-                            let top = level.ceil(wx).max(HUD_H) + 45.0;
-                            let bot = level.ground(wx) - 55.0;
+                            let top = level.ceil_at(wx, cam_y + SCREEN_H * 0.5).max(cam_y + HUD_H) + 45.0;
+                            let bot = level.ground_at(wx, cam_y + SCREEN_H * 0.5) - 55.0;
                             if bot > top {
                                 e.ox = rx;
                                 e.oy = gen_range(top, bot);
@@ -1872,8 +2218,8 @@ impl Game {
                         let hold_x = (px + cfg.chop_hold).min(cam + SCREEN_W - 50.0);
                         e.x += (hold_x - e.x).clamp(-260.0 * dt, 260.0 * dt);
                         e.oy += (py - e.oy).clamp(-cfg.chop_follow * dt, cfg.chop_follow * dt);
-                        let gy = level.ground(e.x) - 30.0;
-                        let cy = level.ceil(e.x).max(HUD_H) + 20.0;
+                        let gy = level.ground_at(e.x, e.y) - 30.0;
+                        let cy = level.ceil_at(e.x, e.y).max(cam_y + HUD_H) + 20.0;
                         e.oy = e.oy.clamp(cy, gy);
                         e.y = e.oy + (e.t * 2.0).sin() * cfg.chop_bob * 0.5;
                         if e.cd <= 0.0 && palive && on_screen {
@@ -1983,7 +2329,7 @@ impl Game {
                     } else {
                         e.vy += cfg.rocks_gravity * dt;
                         e.y += e.vy * dt;
-                        if e.y + 8.0 >= level.ground(e.x) {
+                        if e.y + 8.0 >= level.ground_at(e.x, e.y) {
                             kills.push(k);
                         }
                     }
@@ -2118,6 +2464,7 @@ impl Game {
     /// Level 2 air: falling hot air balloons, thunderclouds and radio messages.
     fn update_air(&mut self, level: &Level, dt: f32) {
         let cam = self.cam_x;
+        let cy = self.cam_y;
         // shot-down hot air balloons crush whatever they fall on
         for k in 0..self.enemies.len() {
             let (kind, state, x, y, by) = {
@@ -2206,6 +2553,7 @@ impl Game {
 
     fn update_mates(&mut self, level: &Level, dt: f32) {
         let cam = self.cam_x;
+        let cy = self.cam_y;
         // they join once we are out of the base (its back wall has gone off the left
         // edge), so they never have to fly through the walls
         let out = level.hold_col.map_or(true, |h| cam > (h + 42) as f32 * TILE);
@@ -2354,6 +2702,13 @@ impl Game {
 
     /// The camera has reached the airbase: everyone heads for a pad.
     fn start_landing(&mut self) {
+        if self.goal_gallium > 0 && self.gallium < self.goal_gallium {
+            // back at the outpost without enough gallium: the mission has failed
+            self.phase = Phase::Over(0.0);
+            self.message = Some((format!("ONLY {} OF {} GALLIUM  MISSION FAILED", self.gallium, self.goal_gallium), 4.0));
+            self.sfx_queue.push(("shield-down", 0.8));
+            return;
+        }
         self.phase = Phase::Landing(0.0);
         self.message = Some(("HOME BASE  LAND ON THE PADS".into(), 3.0));
         self.shots.clear();
@@ -2510,6 +2865,13 @@ impl Game {
 
     /// Destroys enemy k. `by` = the player who gets the points.
     fn kill_enemy(&mut self, k: usize, by: Option<usize>, level: &Level) {
+        if matches!(self.enemies[k].kind, Kind::Gate | Kind::Crusher) {
+            return; // can't be destroyed
+        }
+        if self.enemies[k].kind == Kind::Switch && !self.enemies[k].dead {
+            let x = self.enemies[k].x;
+            self.open_next_gate(level, x);
+        }
         let mut blasts: Vec<(f32, f32, Option<usize>)> = Vec::new();
         self.kill_one(k, by, &mut blasts);
         // balloon blasts chain: anything touching the explosion dies
@@ -2637,6 +2999,177 @@ impl Game {
         }
     }
 
+    /// Level 3: spiders, boulders, laser gates, crushers, carts and webs.
+    fn update_mine(&mut self, level: &Level, dt: f32) {
+        let cam = self.cam_x;
+        let ships: Vec<(usize, Vec2, Vec2)> = (0..2)
+            .filter(|&i| self.players[i].alive && !self.players[i].falling)
+            .map(|i| {
+                let (c, h) = self.players[i].hitbox(&self.cfg);
+                (i, c, h)
+            })
+            .collect();
+        let mut hurt: Vec<usize> = Vec::new();
+        let mut gone: Vec<usize> = Vec::new();
+        for (k, e) in self.enemies.iter_mut().enumerate() {
+            if e.dead {
+                continue;
+            }
+            match e.kind {
+                Kind::Spider => match e.state {
+                    0 => {
+                        // a ship close by (and below): drop on the thread
+                        if ships.iter().any(|(_, c, _)| (c.x - e.x).abs() < 170.0 && c.y > e.y) {
+                            e.state = 1;
+                        }
+                    }
+                    1 => {
+                        e.y += 170.0 * dt;
+                        let floor = level.ground_at(e.x, e.y - 4.0) - 15.0;
+                        if e.y >= floor {
+                            e.y = floor;
+                            e.state = 2;
+                            let near = ships.iter().min_by(|a, b| (a.1.x - e.x).abs().total_cmp(&(b.1.x - e.x).abs()));
+                            e.vx = if near.is_some_and(|n| n.1.x > e.x) { 70.0 } else { -70.0 };
+                        }
+                    }
+                    _ => {
+                        // walk the floor, turning at walls and drops
+                        let nx = e.x + e.vx * dt;
+                        let ahead = nx + e.vx.signum() * 26.0;
+                        let g0 = level.ground_at(e.x, e.y);
+                        let g1 = level.ground_at(ahead, e.y);
+                        if level.solid(ahead, e.y) || (g1 - g0).abs() > 16.0 {
+                            e.vx = -e.vx;
+                        } else {
+                            e.x = nx;
+                            e.y = level.ground_at(e.x, e.y - 6.0) - 15.0;
+                        }
+                        e.flip = e.vx > 0.0;
+                    }
+                },
+                Kind::Boulder => {
+                    if e.state == 0 {
+                        if e.x < cam + SCREEN_W - 30.0 && e.x > cam {
+                            // roll downhill
+                            let l = level.ground_at(e.x - 30.0, e.y - 10.0);
+                            let r = level.ground_at(e.x + 30.0, e.y - 10.0);
+                            e.vx = if r > l { 130.0 } else { -130.0 };
+                            e.state = 1;
+                        }
+                    } else {
+                        e.x += e.vx * dt;
+                        e.ang += e.vx * dt / 21.0;
+                        e.y = level.ground_at(e.x, e.y - 12.0) - 21.0;
+                        if level.solid(e.x + e.vx.signum() * 23.0, e.y - 4.0) || e.x < cam - 60.0 || e.x > cam + SCREEN_W + 60.0 {
+                            gone.push(k);
+                        }
+                    }
+                }
+                Kind::Gate => {
+                    // on 1.6 s, off 1.6 s, then 0.6 s of warning flicker
+                    let ph = e.t % 3.8;
+                    e.state = if ph < 1.6 { 2 } else if ph >= 3.2 { 1 } else { 0 };
+                    if e.state == 2 {
+                        for (i, c, h) in &ships {
+                            if (c.x - e.x).abs() < h.x + 4.0 && c.y + h.y > e.oy && c.y - h.y < e.dist {
+                                hurt.push(*i);
+                            }
+                        }
+                    }
+                }
+                Kind::Crusher => {
+                    // waits, slams down, holds, winds back up
+                    let ph = e.t % 2.6;
+                    let ext = if ph < 0.9 {
+                        0.0
+                    } else if ph < 1.15 {
+                        ((ph - 0.9) / 0.25).powi(2)
+                    } else if ph < 1.8 {
+                        1.0
+                    } else {
+                        1.0 - (ph - 1.8) / 0.8
+                    };
+                    let travel = 90f32.min(e.dist - e.oy - 40.0).max(0.0);
+                    e.fire_t = ext;
+                    e.y = e.oy + 14.0 + ext * travel + 13.0;
+                    for (i, c, h) in &ships {
+                        if (c.x - e.x).abs() < h.x + 17.0 && (c.y - e.y).abs() < h.y + 14.0 {
+                            hurt.push(*i);
+                        }
+                        // the shaft is in the way too
+                        if (c.x - e.x).abs() < h.x + 5.0 && c.y - h.y < e.y && c.y + h.y > e.oy {
+                            hurt.push(*i);
+                        }
+                    }
+                }
+                Kind::Cart => {
+                    e.x += e.vx * dt;
+                    if e.x < e.range.0 || e.x > e.range.1 {
+                        e.vx = -e.vx;
+                        e.x = e.x.clamp(e.range.0, e.range.1);
+                    }
+                    e.y = level.ground_at(e.x, e.y - 6.0) - 12.0;
+                    e.flip = e.vx > 0.0;
+                }
+                _ => {}
+            }
+        }
+        for k in gone {
+            let e = &mut self.enemies[k];
+            e.dead = true;
+            let (x, y) = (e.x, e.y);
+            self.fx.explode(x, y, 1.4);
+            self.sfx_queue.push(("explode-small", 0.5));
+        }
+        hurt.dedup();
+        for i in hurt {
+            let cost = self.cfg.shield_shot;
+            self.hurt_player(i, cost, level);
+        }
+        // webs: solid until shot away, the ship can't push through
+        for i in 0..2 {
+            if !self.players[i].alive {
+                continue;
+            }
+            let (c, h) = self.players[i].hitbox(&self.cfg);
+            for e in self.enemies.iter().filter(|e| !e.dead && e.kind == Kind::Web) {
+                let (hw, hh) = e.kind.half();
+                let ox = h.x + hw - (c.x - e.x).abs();
+                let oy = h.y + hh - (c.y - e.y).abs();
+                if ox > 0.0 && oy > 0.0 {
+                    let p = &mut self.players[i];
+                    if ox < oy {
+                        p.x += if c.x < e.x { -ox } else { ox };
+                    } else {
+                        p.y += if c.y < e.y { -oy } else { oy };
+                    }
+                }
+            }
+        }
+        // switch gates sliding up
+        for d in self.doors.iter_mut() {
+            d.1 = (d.1 + dt / 1.2).min(1.0);
+            if d.1 > 0.6 && !level.open_cols.borrow().contains(&d.0) {
+                level.open_cols.borrow_mut().push(d.0);
+            }
+        }
+    }
+
+    /// Level 3: a switch was shot; the next `&` gate to its right opens.
+    fn open_next_gate(&mut self, level: &Level, x: f32) {
+        let col = (x / TILE) as usize;
+        let Some(first) = level.gates.iter().map(|g| g.0).filter(|&c| c > col && !self.doors.iter().any(|d| d.0 == c)).min() else { return };
+        let mut cols: Vec<usize> = level.gates.iter().map(|g| g.0).filter(|&c| c >= first && c <= first + 2).collect();
+        cols.sort();
+        cols.dedup();
+        for c in cols {
+            self.doors.push((c, 0.0));
+        }
+        self.message = Some(("SWITCH HIT  GATE OPENING".into(), 2.0));
+        self.sfx_queue.push(("door", 0.8));
+    }
+
     /// A hit on a player: the shield soaks `cost` if it is up, otherwise the ship is lost.
     fn hurt_player(&mut self, i: usize, cost: f32, _level: &Level) {
         let p = &mut self.players[i];
@@ -2710,6 +3243,7 @@ impl Game {
 
     fn update_bullets(&mut self, level: &Level, dt: f32) {
         let cam = self.cam_x;
+        let cy = self.cam_y;
         for bi in 0..self.bullets.len() {
             let (ox, oy) = (self.bullets[bi].x, self.bullets[bi].y);
             let (vx, vy) = (self.bullets[bi].vx, self.bullets[bi].vy);
@@ -2724,9 +3258,11 @@ impl Game {
                     hit = true;
                     break;
                 }
-                if let Some(k) = self.enemies.iter().position(|e| !e.dead && e.contains(q, 2.0)) {
+                if let Some(k) = self.enemies.iter().position(|e| !e.dead && e.kind != Kind::Gate && e.contains(q, 2.0)) {
                     let need = if self.enemies[k].armoured() { self.cfg.armour_hits } else { 1 };
-                    if self.enemies[k].kind == Kind::Bank {
+                    if self.enemies[k].kind == Kind::Crusher {
+                        self.fx.sparks(q.x, q.y, 4, 110.0, Color::new(0.8, 0.85, 1.0, 1.0));
+                    } else if self.enemies[k].kind == Kind::Bank {
                         self.hit_enemy(k, owner, 1, level);
                     } else if self.enemies[k].hits + 1 >= need {
                         self.kill_enemy(k, Some(owner), level);
@@ -2751,7 +3287,7 @@ impl Game {
             let b = &mut self.bullets[bi];
             b.x += vx * dt;
             b.y += vy * dt;
-            if hit || b.x > cam + SCREEN_W + 20.0 || b.x < cam - 20.0 || b.y < 0.0 || b.y > SCREEN_H {
+            if hit || b.x > cam + SCREEN_W + 20.0 || b.x < cam - 20.0 || b.y < cy || b.y > cy + SCREEN_H {
                 b.dead = true;
             }
         }
@@ -2772,7 +3308,7 @@ impl Game {
             b.pitch = target * smooth + cfg.bomb_wobble_pitch * (2.0 * PI * cfg.bomb_wobble_hz * b.t + b.phase * 1.7).sin() * fade;
             let (x, y, owner) = (b.x, b.y, b.owner);
             let nose = vec2(x, y + 4.0);
-            let mut boom = level.solid(nose.x, nose.y) || y > SCREEN_H;
+            let mut boom = level.solid(nose.x, nose.y) || y > self.cam_y + SCREEN_H;
             if !boom {
                 boom = self.enemies.iter().any(|e| !e.dead && e.kind != Kind::Rock && e.contains(nose, 2.0));
             }
@@ -2803,6 +3339,7 @@ impl Game {
 
     fn update_shots(&mut self, level: &Level, dt: f32) {
         let cam = self.cam_x;
+        let cy = self.cam_y;
         let cfg = self.cfg.clone();
         let mut hurts: Vec<(usize, f32)> = Vec::new();
         for s in &mut self.shots {
@@ -2837,7 +3374,7 @@ impl Game {
             }
             s.x += s.vx * dt;
             s.y += s.vy * dt;
-            if s.kind != ShotKind::FlakBurst && (level.solid(s.x, s.y) || s.x < cam - 30.0 || s.x > cam + SCREEN_W + 60.0 || s.y < -30.0 || s.y > SCREEN_H + 10.0) {
+            if s.kind != ShotKind::FlakBurst && (level.solid(s.x, s.y) || s.x < cam - 30.0 || s.x > cam + SCREEN_W + 60.0 || s.y < cy - 30.0 || s.y > cy + SCREEN_H + 10.0) {
                 if level.solid(s.x, s.y) && s.x > cam && s.x < cam + SCREEN_W {
                     self.fx.sparks(s.x, s.y, 3, 80.0, Color::new(1.0, 0.6, 0.4, 1.0));
                 }
@@ -2967,7 +3504,7 @@ impl Game {
             // enemy bodies (rams)
             for k in 0..self.enemies.len() {
                 let e = &self.enemies[k];
-                if e.dead || e.kind == Kind::Bank {
+                if e.dead || matches!(e.kind, Kind::Bank | Kind::Gate | Kind::Crusher | Kind::Web) {
                     continue;
                 }
                 let (hw, hh) = e.kind.half();
@@ -3019,14 +3556,19 @@ impl Game {
             sp.building.draw(0, frame, b.x, b.y - h / 2.0 + 1.0, 1.0, 0.0, false, WHITE);
         }
         // the gate in the base wall slides up into the roof
-        if !level.gates.is_empty() && self.gate_t < 1.0 {
+        if !level.gates.is_empty() {
             let mut cols: Vec<usize> = level.gates.iter().map(|g| g.0).collect();
+            cols.sort();
             cols.dedup();
             for c in cols {
+                let open = if level.tall { self.doors.iter().find(|d| d.0 == c).map_or(0.0, |d| d.1) } else { self.gate_t };
+                if open >= 1.0 || (c as f32 * TILE) < self.cam_x - TILE || (c as f32 * TILE) > self.cam_x + SCREEN_W {
+                    continue;
+                }
                 let rs: Vec<usize> = level.gates.iter().filter(|g| g.0 == c).map(|g| g.1).collect();
                 let y0 = (*rs.iter().min().unwrap() + 1) as f32 * TILE;
                 let y1 = (*rs.iter().max().unwrap() + 2) as f32 * TILE;
-                let bot = y1 - (y1 - y0) * ease(self.gate_t);
+                let bot = y1 - (y1 - y0) * ease(open);
                 let x = c as f32 * TILE;
                 draw_rectangle(x, y0, TILE, bot - y0, Color::new(0.3, 0.3, 0.4, 1.0));
                 let mut yy = y0 + 6.0;
@@ -3057,8 +3599,13 @@ impl Game {
                 HoistKind::Pilot => &ex.pilot[s.var.min(1)],
                 HoistKind::Cache => &ex.cache,
                 HoistKind::Fuel => &ex.fuel[2],
+                HoistKind::Gallium => &sp.gallium,
             };
-            let f = if s.kind == HoistKind::Pilot { ((t * 3.0) as usize) % 2 } else { 0 };
+            let f = match s.kind {
+                HoistKind::Pilot => ((t * 3.0) as usize) % 2,
+                HoistKind::Gallium => ((t * 6.0) as usize) % 4,
+                _ => 0,
+            };
             let h = sheet.size(1.0).y;
             sheet.draw(0, f, s.x, rope_y - h / 2.0 + 1.0, 1.0, 0.0, false, WHITE);
             // crane hint when a ship is in range
@@ -3081,7 +3628,7 @@ impl Game {
             if x < self.cam_x - 80.0 || x > self.cam_x + SCREEN_W + 80.0 {
                 continue;
             }
-            let g = level.ground(x);
+            let g = level.ground_at(x, th.y());
             let (sheet, f) = match th.ch {
                 'u' => (&sp.dome, 0),
                 'y' => (&sp.dish, ((t * 1.5 + th.col as f32) as usize) % 4),
@@ -3169,7 +3716,11 @@ impl Game {
 
         // player bullets
         for b in &self.bullets {
-            sp.bullet[b.owner].draw(0, ((t * 30.0) as usize) % 2, b.x, b.y, 1.0, b.vy.atan2(b.vx), false, WHITE);
+            if b.proton {
+                sp.proton.draw(0, ((t * 20.0) as usize) % 3, b.x, b.y, 1.0, b.vy.atan2(b.vx), false, WHITE);
+            } else {
+                sp.bullet[b.owner].draw(0, ((t * 30.0) as usize) % 2, b.x, b.y, 1.0, b.vy.atan2(b.vx), false, WHITE);
+            }
         }
         // explosions (normal blend) and smoke
         for a in &self.fx.anims {
@@ -3369,7 +3920,7 @@ impl Game {
             return;
         }
         let cfg = &self.cfg;
-        let rot = p.tilt.to_radians();
+        let rot = p.rot();
         // overlap fade: P2 drawn on top fades when the ships overlap a lot
         let mut alpha = 1.0;
         if i == 1 && self.players[0].alive {
@@ -3403,6 +3954,18 @@ impl Game {
         let bob = if p.move_x.abs() < 0.1 && p.gear <= 0.0 { (p.anim * 3.0).sin() * 1.0 } else { 0.0 };
         if p.gear > 0.0 {
             sp.gear.draw(0, ((p.gear * 4.0).round() as usize).min(4), p.x, p.y + bob, cfg.scale, rot, false, col);
+        }
+        if p.small {
+            // the KX-M Midge: 4 frames, row 1 while the proton pods fire
+            let f = ((p.anim * 12.0) as usize) % 4;
+            let r = if p.muzzle_t > -0.05 { 1 } else { 0 };
+            sp.midge[i].draw(r, f, p.x, p.y + bob, 1.0, rot, p.face < 0.0, col);
+            if p.shield > 0.0 {
+                let f = if p.shield_flash > 0.0 { 8 } else { ((p.anim * 12.0) as usize) % 8 };
+                let a = 0.55 + 0.45 * p.shield;
+                sp.shield[i].draw(0, f, p.x, p.y + bob, 0.42, rot, p.face < 0.0, Color::new(1.0, 1.0, 1.0, a * alpha));
+            }
+            return;
         }
         sp.kx2[i].draw(row, frame, p.x, p.y + bob, cfg.scale, rot, false, col);
         // lives digit on the hull
@@ -3460,7 +4023,7 @@ impl Game {
             }
             Kind::Rocket => {
                 if e.state == 0 {
-                    let gy = level.ground(e.x);
+                    let gy = level.ground_at(e.x, e.y);
                     draw_rectangle(e.x - 8.0, gy - 4.0, 16.0, 4.0, Color::new(0.35, 0.35, 0.45, 1.0));
                     draw_rectangle(e.x - 8.0, gy - 4.0, 16.0, 1.0, Color::new(0.7, 0.7, 0.8, 1.0));
                 }
@@ -3512,6 +4075,66 @@ impl Game {
                 let rot = if e.state >= 9 { 0.4 * e.ang.sin() } else { 0.04 * (e.t * 0.8).sin() };
                 let c = if e.state >= 9 { Color::new(0.55, 0.4, 0.35, 1.0) } else { w };
                 sp.hot_air.draw(e.var, f, e.x, e.y, 1.0, rot, false, c);
+            }
+            Kind::Spider => {
+                if e.state < 2 {
+                    // the thread from the roof
+                    let roof = level.ceil_at(e.x, e.y);
+                    draw_line(e.x, roof, e.x, e.y - 16.0, 1.0, Color::new(0.85, 0.85, 0.9, 0.8));
+                    sp.spider.draw(1, ((e.t * 2.0) as usize) % 2, e.x, e.y, 1.0, 0.0, false, w);
+                } else {
+                    sp.spider.draw(0, ((e.t * 12.0) as usize) % 6, e.x, e.y - 4.0, 1.0, 0.0, e.flip, w);
+                }
+            }
+            Kind::Boulder => sp.boulder.draw(0, ((-e.ang / (PI / 4.0)).rem_euclid(8.0)) as usize % 8, e.x, e.y, 1.0, 0.0, false, w),
+            Kind::Gate => {
+                let (roof, floor) = (e.oy, e.dist);
+                let em = &sp.gate_emitter;
+                let eh = em.size(1.0).y;
+                let lit = if e.state > 0 { 0 } else { 1 };
+                if e.state > 0 {
+                    let f = if e.state == 2 { ((t * 16.0) as usize) % 4 } else { 4 + ((t * 10.0) as usize) % 2 };
+                    let bw = sp.gate_beam.size(1.0).x;
+                    sp.gate_beam.draw_stretch(0, f, e.x - bw / 2.0, roof + eh * 0.6, bw, floor - roof - eh * 1.2, 0.0, Vec2::ZERO, w);
+                }
+                em.draw(0, lit, e.x, roof + eh / 2.0, 1.0, 0.0, false, w);
+                draw_texture_ex(
+                    &em.tex,
+                    e.x - em.size(1.0).x / 2.0,
+                    floor - eh,
+                    w,
+                    DrawTextureParams { dest_size: Some(em.size(1.0)), source: Some(Rect::new(lit as f32 * em.fw, 0.0, em.fw, em.fh)), flip_y: true, ..Default::default() },
+                );
+            }
+            Kind::Crusher => {
+                let travel = 90f32.min(e.dist - e.oy - 40.0).max(0.0);
+                // the art's six frames: extension 0, .2, .45, .7, .9, 1 of 90 px
+                let ext = e.fire_t * travel / 90.0;
+                let f = [0.0, 0.2, 0.45, 0.7, 0.9, 1.0].iter().position(|&v| v >= ext - 0.08).unwrap_or(5);
+                let sz = sp.crusher.size(1.0);
+                sp.crusher.draw(0, f, e.x, e.oy + sz.y / 2.0, 1.0, 0.0, false, w);
+            }
+            Kind::Switch => sp.switch.draw(0, 0, e.x, e.y, 1.0, 0.0, false, w),
+            Kind::Web => {
+                // silky strands across the tile
+                let c = Color::new(0.88, 0.9, 0.95, 0.75);
+                let (x0, y0) = (e.x - 11.0, e.y - 11.0);
+                for k in 0..4 {
+                    let o = k as f32 * 7.0;
+                    draw_line(x0 + o, y0, x0 + 22.0 - o, y0 + 22.0, 1.0, c);
+                    draw_line(x0, y0 + o, x0 + 22.0, y0 + 22.0 - o, 1.0, c);
+                }
+                draw_rectangle(x0, y0, 22.0, 22.0, Color::new(0.85, 0.88, 0.95, 0.12));
+            }
+            Kind::Cart => {
+                // its rail first
+                let (a, b) = e.range;
+                let mut x = a - 44.0;
+                while x < b + 44.0 {
+                    draw_texture_ex(&sp.rail, x, e.y + 10.0, w, DrawTextureParams { dest_size: Some(vec2(32.0, 8.0)), ..Default::default() });
+                    x += 32.0;
+                }
+                sp.cart.draw(0, ((e.x / 6.0) as usize) % 4, e.x, e.y - 2.0, 1.0, 0.0, e.flip, w);
             }
             Kind::Blade => sp.blade.draw(e.flip as usize, ((e.t * 18.0) as usize + e.member) % 8, e.x, e.y, 1.0, 0.0, false, w),
             Kind::Cone => sp.cone.draw(e.flip as usize, ((e.t * 14.0) as usize + e.member) % 8, e.x, e.y, 1.0, 0.0, false, w),

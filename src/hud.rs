@@ -103,5 +103,11 @@ pub fn draw(g: &Game, sp: &Sprites, t: f32, join_hint: bool) {
         };
         draw_rectangle(x + 1.0, 13.0, 6.0, 4.0, c);
     }
+    // level 3: gallium canisters lifted, out of the goal
+    if g.goal_gallium > 0 {
+        let txt = format!("GALLIUM {}/{}", g.gallium, g.goal_gallium);
+        let c = if g.gallium >= g.goal_gallium { Color::new(0.5, 1.0, 0.6, 1.0) } else { Color::new(0.47, 0.9, 1.0, 1.0) };
+        draw_text_px(&txt, sx + n as f32 * 10.0 + 8.0, 12.0, 1.0, c, None);
+    }
     let _ = draw_text_px_centered;
 }

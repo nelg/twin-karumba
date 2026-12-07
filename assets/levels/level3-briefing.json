@@ -1,0 +1,73 @@
+{
+ "title": "MARS OUTPOST - LEVEL 3 BRIEFING",
+ "speaker": "COMMANDER RHEE",
+ "lines": [
+  {
+   "text": "WELL FLOWN, KARUMBA FLIGHT. FEW PILOTS GET THIS FAR.",
+   "rgb": [
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "text": "BEFORE WE GO ON, WE NEED AN EXCELLENT PILOT.",
+   "rgb": [
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "text": "THE OLD GALLIUM MINES RUN DEEP UNDER THIS OUTPOST.",
+   "rgb": [
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "text": "THE HELI WILL NOT FIT. TAKE THE MIDGE.",
+   "rgb": [
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "text": "BRING BACK AT LEAST 4 GALLIUM CANISTERS.",
+   "rgb": [
+    120,
+    230,
+    255
+   ]
+  },
+  {
+   "text": "WATCH THE SECURITY LASERS. AND THE SPIDERS.",
+   "rgb": [
+    255,
+    120,
+    110
+   ]
+  },
+  {
+   "text": "YOUR HELI WILL BE WAITING AT THE TOP OF THE ESCAPE SHAFT.",
+   "rgb": [
+    255,
+    255,
+    255
+   ]
+  }
+ ],
+ "stages": [
+  "MINE HEAD",
+  "ORE GALLERIES",
+  "SECURITY SECTOR",
+  "SPIDER CAVERNS",
+  "BOULDER RUN",
+  "GALLIUM VAULT"
+ ],
+ "typewriter_chars_per_s": 75,
+ "prompt": "PRESS FIRE TO LAUNCH",
+ "note": "Shown after landing at the Mars outpost (end of level 2). Pilots walk into the base, this screen, then the Midge launches."
+}

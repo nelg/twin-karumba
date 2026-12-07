@@ -52,6 +52,8 @@ struct Mix {
 pub struct Director {
     beach: Option<usize>,
     level2: Option<usize>,
+    /// level 3: Deep Shift
+    level3: Option<usize>,
     /// which level's music to play: 1 = Karumba Beach with its cues, 2+ = level 2's song
     pub level: usize,
     p2_ch: usize,
@@ -69,6 +71,7 @@ impl Director {
         Director {
             beach: song("karumba-beach-game"),
             level2: song(level2_song),
+            level3: song("twin-karumba-deep-shift"),
             level: 1,
             p2_ch: if p2_lead == "harp" { HARP } else { FLUTE },
             section: None,
@@ -118,6 +121,12 @@ impl Director {
         audio.set_music_volume(vol);
 
         // level 2 and on: just loop that level's song (Fifth Rotor loops back to its theme)
+        if self.level >= 3 {
+            if let Some(s) = self.level3 {
+                self.start(audio, s);
+                return;
+            }
+        }
         if self.level >= 2 {
             if let Some(s) = self.level2 {
                 self.start(audio, s);

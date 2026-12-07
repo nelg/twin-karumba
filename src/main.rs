@@ -233,22 +233,45 @@ fn autopilot(g: &Game, level: &Level) -> Input {
     if !p.alive {
         return Input::default();
     }
-    let look = p.x + 140.0;
+    let f = g.facing;
     let mut lo = f32::MAX;
     let mut hi: f32 = 0.0;
-    let mut x = p.x - 70.0;
-    while x < look {
-        lo = lo.min(level.ground(x));
-        hi = hi.max(level.ceil(x).max(game::HUD_H));
-        x += 6.0;
+    let mut d = -70.0;
+    while d < 140.0 {
+        // along the tunnel: on a 45 degree leg the way ahead drops (or climbs) as it goes
+        let x = p.x + d * f;
+        let y = p.y + d.max(0.0) * g.dive;
+        lo = lo.min(level.ground_at(x, y));
+        hi = hi.max(level.ceil_at(x, y).max(g.cam_y + game::HUD_H));
+        d += 6.0;
     }
     let mut target = ((lo + hi) / 2.0).min(lo - 70.0).max(hi + 50.0);
+    if level.tall {
+        // tunnels: aim for the middle of the open span a little way ahead
+        let x = p.x + 60.0 * f;
+        let guess = p.y + 60.0 * g.dive;
+        let mut found = None;
+        for k in 0..80 {
+            let d = (k / 2) as f32 * 6.0 * if k % 2 == 0 { 1.0 } else { -1.0 };
+            if let Some((a, b)) = level.span_at(x, guess + d) {
+                found = Some((a.max(g.cam_y + game::HUD_H), b.min(g.cam_y + SCREEN_H)));
+                break;
+            }
+        }
+        if let Some((a, b)) = found {
+            target = (a + b) / 2.0;
+        }
+    }
     // dip down to the crane height over a pilot, cache or crane fuel tank just ahead
     if let Some(s) = g.sites.iter().find(|s| !s.done && s.x > p.x - 20.0 && s.x < p.x + 160.0) {
         target = s.y - 60.0;
     }
     let my = ((target - p.y) / 30.0).clamp(-1.0, 1.0);
-    let mx = ((g.cam_x + 330.0 - p.x) / 60.0).clamp(-1.0, 1.0);
+    let mut want = if f < 0.0 { g.cam_x + SCREEN_W - 330.0 } else { g.cam_x + 330.0 };
+    if g.held && level.tall {
+        want = g.cam_x + SCREEN_W - 120.0; // through the laser gate
+    }
+    let mx = ((want - p.x) / 60.0).clamp(-1.0, 1.0);
     Input { mx, my, fire: true, bomb: (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None, auto_crane: false }
 }
 
@@ -274,7 +297,11 @@ async fn main() {
     // ---------------- load ----------------
     let tuning = tuning::Tuning::parse(&assets::read_text("tuning.json"));
     let cfg = tuning::Cfg::from(&tuning);
-    let levels = [Level::parse(&assets::read_text("levels/level1.txt")), Level::parse(&assets::read_text("levels/level2.txt"))];
+    let levels = [
+        Level::parse(&assets::read_text("levels/level1.txt")),
+        Level::parse(&assets::read_text("levels/level2.txt")),
+        Level::parse(&assets::read_text("levels/level3.txt")),
+    ];
     let mut last_lvl = 0usize;
     let sprites = Sprites::load();
     // title logo: "chrome" (default) or "sunset", set by title.logo in tuning.json
@@ -645,7 +672,7 @@ async fn main() {
                     // touch: the heli moves with the finger (like a trackpad); FIRE, BOMB and the auto crane
                     if tc.enabled {
                         let p = &game.players[0];
-                        if let Some(target) = tc.target(vec2(p.x - game.cam_x, p.y)) {
+                        if let Some(target) = tc.target(vec2(p.x - game.cam_x, p.y - game.cam_y)) {
                             inputs[0].mouse = Some(target);
                         }
                         inputs[0].fire |= tc.fire(game.target_ahead(0));
@@ -668,6 +695,13 @@ async fn main() {
                     game.update(level, inputs, dt);
                     game.play_sounds(&mut sfx);
                     hiscore = hiscore.max(game.hiscore);
+                    if let Phase::Briefing(t) = game.phase {
+                        // the briefing: fire launches the Midge (tests go on by themselves)
+                        if t > 1.0 && (fire_now || (crate::platform::option("TK_AUTOPILOT").is_some() && t > 2.0)) {
+                            game.phase = Phase::Playing;
+                            game.message = Some(("SECTION 1".into(), 2.0));
+                        }
+                    }
                     match game.phase {
                         Phase::Clear(t) if t > 8.0 => next = Some(after_game(game, &mut table, auto_name(&tc))),
                         Phase::Over(t) if t > 4.0 => next = Some(after_game(game, &mut table, auto_name(&tc))),
@@ -724,6 +758,10 @@ async fn main() {
             Screen::Play { game, .. } => game.cam_x,
             _ => title_cam % (level.width - SCREEN_W * 2.0),
         };
+        let cam_y = match &screen {
+            Screen::Play { game, .. } => (game.cam_y * 2.0).round() / 2.0,
+            _ => 0.0,
+        };
         let shake = match &screen {
             Screen::Play { game, .. } => game.fx.shake,
             _ => 0.0,
@@ -734,13 +772,13 @@ async fn main() {
         terrain.prepare(level, cam_snap - 64.0, cam_snap + SCREEN_W + 64.0);
         // the title lifts the land so it sits above the key boxes
         let lift = if matches!(&screen, Screen::Title { .. }) { title::LIFT } else { 0.0 };
-        let mut world_cam = Camera2D::from_display_rect(Rect::new(cam_snap + sx, sy + lift, SCREEN_W, SCREEN_H));
+        let mut world_cam = Camera2D::from_display_rect(Rect::new(cam_snap + sx, cam_y + sy + lift, SCREEN_W, SCREEN_H));
         world_cam.render_target = Some(rt.clone());
         world_cam.zoom.y = -world_cam.zoom.y; // render targets are stored bottom-up
         set_camera(&world_cam);
         clear_background(BLACK);
-        terrain.draw_sky(level, cam_snap);
-        terrain.draw_land(cam_snap);
+        terrain.draw_sky_at(level, cam_snap, cam_y);
+        terrain.draw_land_at(cam_snap, cam_y);
         match &screen {
             Screen::Play { game, .. } => game.draw_world(level, &sprites, &ph, &glow, &add),
             Screen::Name { .. } | Screen::Board { .. } => {}
@@ -765,6 +803,10 @@ async fn main() {
         match &screen {
             Screen::Play { game, paused, .. } => {
                 hud::draw(game, &sprites, clock, !tc.enabled || tc.keyboard_seen);
+                if let Phase::Briefing(t) = game.phase {
+                    let a = (t / 0.4).min(1.0);
+                    draw_texture_ex(&sprites.briefing, 0.0, 0.0, Color::new(1.0, 1.0, 1.0, a), DrawTextureParams { dest_size: Some(vec2(SCREEN_W, SCREEN_H)), ..Default::default() });
+                }
                 game.draw_message();
                 if !*paused && matches!(game.phase, Phase::Playing) {
                     tc.draw(clock);
