@@ -621,6 +621,8 @@ pub struct Game {
     pub sfx_queue: Vec<(&'static str, f32)>,
     pub hiscore: i32,
     pub god: bool,
+    /// test (TK_REALFUEL): with TK_GOD, fuel still runs out (logged every half second)
+    pub real_fuel: bool,
 }
 
 impl Game {
@@ -747,6 +749,7 @@ impl Game {
             sfx_queue: Vec::new(),
             hiscore,
             god: false,
+            real_fuel: false,
         };
         if level.tall {
             g.setup_path_sections(level);
@@ -764,6 +767,7 @@ impl Game {
             }
         }
         g.god = crate::platform::option("TK_GOD").is_some();
+        g.real_fuel = crate::platform::option("TK_REALFUEL").is_some();
         if let Some(n) = crate::platform::option("TK_GALLIUM").and_then(|s| s.parse::<usize>().ok()) {
             g.gallium = n; // test: start already holding n gallium canisters
         }
@@ -1438,8 +1442,10 @@ impl Game {
         }
         p.tilt += (target - p.tilt) * (dt * if target.abs() > 30.0 || p.tilt.abs() > 30.0 { 6.0 } else { 10.0 }).min(1.0);
 
-        // fuel never stops falling
-        p.fuel -= dt / cfg.fuel_tank_s;
+        // fuel never stops falling (except with the Midge parked, engine idling, while the pilot is out)
+        if !parked {
+            p.fuel -= dt / cfg.fuel_tank_s;
+        }
         if p.fuel < cfg.fuel_low {
             p.alarm_t -= dt;
             if p.alarm_t <= 0.0 {
@@ -1455,9 +1461,15 @@ impl Game {
             self.sfx_queue.push(("shield-down", 0.6));
             return;
         }
-        if self.god {
+        if self.god && !self.real_fuel {
             p.fuel = p.fuel.max(0.3);
         }
+        if self.real_fuel && i == 0 && (self.time * 2.0) as i32 != ((self.time - dt) * 2.0) as i32 {
+            let (cx, cy, sec, gal) = (self.cam_x, self.cam_y, self.checkpoint, self.gallium);
+            let p = &self.players[0];
+            println!("FUEL t={:.1} fuel={:.3} sec={} gallium={} cam={:.0},{:.0} x={:.0} hoist={}", self.time, p.fuel, sec + 1, gal, cx, cy, p.x, p.hoist.is_some());
+        }
+        let p = &mut self.players[i];
 
         // ---- cannon / laser ----
         let tip = p.local(GUN_TIP, cfg.scale);

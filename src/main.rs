@@ -340,7 +340,9 @@ fn autopilot(g: &Game, level: &Level) -> Input {
         want = g.cam_x + SCREEN_W - 120.0; // through the laser gate
     }
     let mx = ((want - p.x) / 60.0).clamp(-1.0, 1.0);
-    Input { mx, my, fire: true, bomb: !g.midge && (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None, auto_crane: false }
+    // only shoot when something is in front (every shot costs a little fuel)
+    let fire = g.enemies.iter().any(|e| !e.dead && (e.x - p.x) * f > 0.0 && (e.x - p.x).abs() < 520.0 && (e.y - p.y).abs() < 260.0);
+    Input { mx, my, fire, bomb: !g.midge && (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None, auto_crane: false }
 }
 
 /// Where save files go: next to the executable in a single-file build, else beside assets/.
