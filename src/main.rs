@@ -334,15 +334,41 @@ fn autopilot(g: &Game, level: &Level) -> Input {
     if let Some(s) = g.sites.iter().find(|s| !s.done && s.x > p.x - 20.0 && s.x < p.x + 160.0) {
         target = s.y - 60.0;
     }
+    // line up on the nearest flying enemy ahead (bullets fly straight ahead), if the way is clear
+    let ahead = |e: &game::Enemy| !e.dead && (e.x - p.x) * f > 40.0 && (e.x - p.x).abs() < 560.0;
+    let crane_near = g.sites.iter().any(|s| !s.done && s.x > p.x - 20.0 && s.x < p.x + 160.0);
+    if !crane_near && !level.tall {
+        if let Some(e) = g.enemies.iter().filter(|e| ahead(e) && !e.kind.ground()).min_by(|a, b| (a.x - p.x).abs().total_cmp(&(b.x - p.x).abs())) {
+            if e.y > hi + 40.0 && e.y < lo - 50.0 {
+                target = e.y;
+            }
+        }
+    }
     let my = ((target - p.y) / 30.0).clamp(-1.0, 1.0);
     let mut want = if f < 0.0 { g.cam_x + SCREEN_W - 330.0 } else { g.cam_x + 330.0 };
     if g.held && level.tall {
         want = g.cam_x + SCREEN_W - 120.0; // through the laser gate
     }
     let mx = ((want - p.x) / 60.0).clamp(-1.0, 1.0);
-    // only shoot when something is in front (every shot costs a little fuel)
-    let fire = g.enemies.iter().any(|e| !e.dead && (e.x - p.x) * f > 0.0 && (e.x - p.x).abs() < 520.0 && (e.y - p.y).abs() < 260.0);
-    Input { mx, my, fire, bomb: !g.midge && (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None, auto_crane: false }
+    // shoot whatever is lined up ahead (every shot costs a little fuel)
+    let band = if g.midge { 260.0 } else { 40.0 };
+    let fire = g.enemies.iter().any(|e| ahead(e) && (e.y - p.y).abs() < band);
+    // bombs: drop when the predicted landing point is on a ground target (fuel tanks too)
+    let mut bomb = false;
+    if !g.midge {
+        let c = &g.cfg;
+        let m = p.local(game::BOMB_MOUNT, c.scale);
+        let v = mx.clamp(-1.0, 1.0);
+        let theta = c.bomb_angle_stopped + (c.bomb_angle_forward - c.bomb_angle_stopped) * v.max(0.0) + (c.bomb_angle_backward - c.bomb_angle_stopped) * (-v).max(0.0);
+        let tan = theta.to_radians().tan();
+        bomb = g.enemies.iter().any(|e| {
+            !e.dead && e.kind.ground() && e.y > m.y + 20.0 && {
+                let land_x = m.x + tan * (e.y - m.y);
+                (land_x - e.x).abs() < 22.0
+            }
+        });
+    }
+    Input { mx, my, fire, bomb, crane: true, mouse: None, auto_crane: false }
 }
 
 /// Where save files go: next to the executable in a single-file build, else beside assets/.

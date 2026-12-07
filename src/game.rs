@@ -23,7 +23,7 @@ pub const HUD_H: f32 = 23.0;
 // Points on the KX-2 relative to the frame centre, in art px at scale 1.0
 // (measured from kx2-p1-px-sheet frame 0; multiply by cfg.scale).
 const GUN_TIP: Vec2 = vec2(65.0, 17.0);
-const BOMB_MOUNT: Vec2 = vec2(-9.5, 24.0); // px-meta kx2.bomb_mount.torpedo_centre
+pub const BOMB_MOUNT: Vec2 = vec2(-9.5, 24.0); // px-meta kx2.bomb_mount.torpedo_centre
 const BELLY: Vec2 = vec2(-10.0, 18.0);
 /// Level 3 fetch on foot: how far the load may be from the Midge, and walking speed (px/s).
 const WALK_REACH: f32 = 110.0;
@@ -374,7 +374,7 @@ impl Kind {
             Kind::Cart => 150,
         }
     }
-    fn ground(self) -> bool {
+    pub fn ground(self) -> bool {
         matches!(self, Kind::Fuel | Kind::Tank | Kind::Flak | Kind::Truck | Kind::Tower | Kind::Pad | Kind::Radar)
             || self == Kind::Rocket
     }
