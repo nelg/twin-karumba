@@ -99,6 +99,9 @@ pub struct Level {
     pub stages_back: Vec<(usize, usize)>,
     /// columns/rows that use another palette: (c0, c1, r0, r1, palette)
     pub zones: Vec<(usize, usize, usize, usize, usize)>,
+    /// maze sections (c0, c1, r0, r1 in tiles): the scroll stops and the camera follows
+    /// the ships until one leaves by the right-hand side
+    pub mazes: Vec<(usize, usize, usize, usize)>,
     pub goal_gallium: usize,
     pub ship_midge: bool,
     pub music: String,
@@ -132,6 +135,7 @@ impl Level {
         let mut rows = 24;
         let mut radio_text: Vec<(String, [String; 3])> = Vec::new();
         let (mut camera_path, mut stages_back, mut zones) = (Vec::new(), Vec::new(), Vec::new());
+        let mut mazes: Vec<(usize, usize, usize, usize)> = Vec::new();
         let (mut goal_gallium, mut ship_midge, mut music, mut briefing) = (0, false, String::new(), None);
         for line in head.lines() {
             if let Some((k, v)) = line.split_once(':') {
@@ -141,6 +145,18 @@ impl Level {
                     "camera_path" => camera_path = pairs(v).iter().map(|&(c, r)| vec2(c as f32 * TILE, r as f32 * TILE)).collect(),
                     "stages_back" => {
                         stages_back = v.split_whitespace().filter_map(|t| t.split_once('@')).flat_map(|(_, cr)| pairs(cr)).collect();
+                    }
+                    "mazes" => {
+                        // c0-c1,r0-r1 c0-c1,r0-r1 ...
+                        for t in v.split_whitespace() {
+                            let r = (|| -> Option<(usize, usize, usize, usize)> {
+                                let (cs, rs) = t.split_once(',')?;
+                                let (c0, c1) = cs.split_once('-')?;
+                                let (r0, r1) = rs.split_once('-')?;
+                                Some((c0.parse().ok()?, c1.parse().ok()?, r0.parse().ok()?, r1.parse().ok()?))
+                            })();
+                            mazes.extend(r);
+                        }
                     }
                     "exit_zone" => {
                         // c0-c1,r0-r1=palette letter
@@ -295,6 +311,7 @@ impl Level {
             hold_cols,
             stages_back,
             zones,
+            mazes,
             goal_gallium,
             ship_midge,
             music,

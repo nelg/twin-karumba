@@ -25,6 +25,9 @@ pub const HUD_H: f32 = 23.0;
 const GUN_TIP: Vec2 = vec2(65.0, 17.0);
 const BOMB_MOUNT: Vec2 = vec2(-9.5, 24.0); // px-meta kx2.bomb_mount.torpedo_centre
 const BELLY: Vec2 = vec2(-10.0, 18.0);
+/// Level 3 fetch on foot: how far the load may be from the Midge, and walking speed (px/s).
+const WALK_REACH: f32 = 110.0;
+const WALK_SPEED: f32 = 70.0;
 const HITBOX_CENTRE: Vec2 = vec2(14.0, -3.0);
 const LIVES_DIGIT: Vec2 = vec2(32.5, -10.5); // px-meta kx2.lives_digit
 
@@ -110,6 +113,13 @@ pub struct Player {
     pub laser_end: Option<Vec2>,
     pub laser_snd: f32,
     pub hoist: Option<(usize, f32)>, // (site index, time)
+    /// level 3 (the Midge has no crane): the pilot on foot fetching a site's load:
+    /// (x, carrying it back)
+    pub walker: Option<(f32, bool)>,
+    /// the camera's direction last frame (the ship turns round with it), and the bomb
+    /// key last frame (on the Midge it turns the ship round instead)
+    pub cam_face: f32,
+    pub bomb_was: bool,
     /// how long the ship has hovered in crane range (auto crane)
     pub crane_dwell: f32,
     pub alpha: f32,
@@ -154,6 +164,9 @@ impl Player {
             laser_end: None,
             laser_snd: 0.0,
             hoist: None,
+            walker: None,
+            cam_face: 1.0,
+            bomb_was: false,
             crane_dwell: 0.0,
             alpha: 1.0,
             anim: 0.0,
@@ -586,6 +599,11 @@ pub struct Game {
     pub doors: Vec<(usize, f32)>,
     /// level 3: the KX-M Midge with its proton cannon
     pub midge: bool,
+    /// the maze section the camera is in (level 3), mazes already flown, and the camera's
+    /// leftover offset from its path after a maze (eases away)
+    pub maze: Option<usize>,
+    pub maze_done: Vec<bool>,
+    pub cam_off: Vec2,
     pub scroll_mul: f32,
     pub spawned: Vec<bool>,
     /// things in the base (section 6 on) that were destroyed: they stay gone after a restart
@@ -707,6 +725,9 @@ impl Game {
             facing: 1.0,
             dive: 0.0,
             gallium: 0,
+            maze: None,
+            maze_done: vec![false; level.mazes.len()],
+            cam_off: Vec2::ZERO,
             goal_gallium: level.goal_gallium,
             doors: Vec::new(),
             midge: level.ship_midge,
@@ -881,6 +902,47 @@ impl Game {
     fn scroll_path(&mut self, level: &Level, speed: f32, dt: f32) -> Vec2 {
         let old = vec2(self.cam_x, self.cam_y);
         let total = Self::path_len(level);
+        // maze sections: the scroll stops and the camera follows the ships round the maze
+        if let Some(k) = self.maze {
+            let (c0, c1, r0, r1) = level.mazes[k];
+            let ships: Vec<Vec2> = self.players.iter().filter(|p| p.joined && p.alive && !p.out).map(|p| vec2(p.x, p.y)).collect();
+            if ships.iter().any(|q| q.x > (c1 as f32 + 1.0) * TILE) {
+                // out the far side: back on the path where the camera is, easing onto it
+                self.maze = None;
+                self.maze_done[k] = true;
+                let mut s = self.path_s;
+                while s < total && Self::path_at(level, s).0.x < self.cam_x {
+                    s += 1.0;
+                }
+                self.path_s = s;
+                self.cam_off = vec2(self.cam_x, self.cam_y) - Self::path_at(level, s).0;
+            } else {
+                self.held = true;
+                self.facing = 1.0;
+                self.dive = 0.0;
+                if !ships.is_empty() {
+                    let c = ships.iter().fold(Vec2::ZERO, |a, &b| a + b) / ships.len() as f32;
+                    let tx = (c.x - SCREEN_W * 0.45).clamp(c0 as f32 * TILE - 4.0 * TILE, (c1 as f32 + 6.0) * TILE - SCREEN_W);
+                    let ty = (c.y - SCREEN_H * 0.5).clamp(r0 as f32 * TILE - TILE, (r1 as f32 + 2.0) * TILE - SCREEN_H);
+                    let k = (dt * 3.0).min(1.0);
+                    self.cam_x += (tx - self.cam_x) * k;
+                    self.cam_y += (ty - self.cam_y) * k;
+                }
+                // the ships are not carried along: the camera follows them
+                return Vec2::ZERO;
+            }
+        }
+        // coming up to a maze: stop and hand the camera to the ships
+        if self.facing > 0.0 {
+            for (k, &(c0, ..)) in level.mazes.iter().enumerate() {
+                if !self.maze_done[k] && self.cam_x + SCREEN_W * 0.6 > c0 as f32 * TILE && self.cam_x < c0 as f32 * TILE {
+                    self.maze = Some(k);
+                    self.held = true;
+                    self.message = Some(("MAZE  FIND THE WAY THROUGH".into(), 2.5));
+                    return Vec2::ZERO;
+                }
+            }
+        }
         let mut s = (self.path_s + speed * dt).min(total);
         // `|` holds: the marker stops a little right of the view centre; let go once a
         // player has flown 8 tiles past it
@@ -905,8 +967,9 @@ impl Game {
         }
         self.path_s = s.max(self.path_s);
         let (pos, dir) = Self::path_at(level, self.path_s);
-        self.cam_x = pos.x;
-        self.cam_y = pos.y;
+        self.cam_off *= 1.0 - (dt * 2.5).min(1.0);
+        self.cam_x = pos.x + self.cam_off.x;
+        self.cam_y = pos.y + self.cam_off.y;
         self.facing = if dir.x < 0.0 { -1.0 } else { 1.0 };
         self.dive = dir.y;
         vec2(self.cam_x, self.cam_y) - old
@@ -927,6 +990,11 @@ impl Game {
             self.cam_y = pos.y;
             self.facing = if dir.x < 0.0 { -1.0 } else { 1.0 };
             self.dive = dir.y;
+            self.maze = None;
+            self.cam_off = Vec2::ZERO;
+            for (k, m) in level.mazes.iter().enumerate() {
+                self.maze_done[k] = (m.0 as f32 * TILE) < self.cam_x + SCREEN_W * 0.5 || self.path_s > 0.0 && self.facing < 0.0;
+            }
             // holds already behind the camera stay let go
             for (k, &c) in level.hold_cols.iter().enumerate() {
                 self.hold_done[k] = (c as f32 * TILE) < self.cam_x + SCREEN_W * 0.5 || self.path_s > 0.0 && self.facing < 0.0;
@@ -1007,6 +1075,7 @@ impl Game {
         p.fuel = 1.0;
         p.invuln = invuln;
         p.face = self.facing;
+        p.cam_face = self.facing;
         p.tilt = 0.0;
         p.hoist = None;
         p.reload_t = 10.0;
@@ -1172,6 +1241,10 @@ impl Game {
         let scroll_d = if level.tall {
             let d = self.scroll_path(level, speed, dt);
             if self.path_s >= Self::path_len(level) - 0.5 && self.phase == Phase::Playing {
+                if self.goal_gallium > 0 && self.gallium < self.goal_gallium {
+                    self.send_back(level);
+                    return;
+                }
                 self.start_landing();
                 return;
             }
@@ -1219,6 +1292,18 @@ impl Game {
         // ---- players ----
         for i in 0..2 {
             self.update_player(level, i, inputs[i], vec2(scroll_dx, scroll_dy), dt);
+        }
+
+        // a fetch cut short (the ship was lost): the load goes back on the ground
+        for (k, site) in self.sites.iter_mut().enumerate() {
+            if !site.done && site.lift > 0.0 && !self.players.iter().any(|p| p.alive && p.hoist.map(|h| h.0) == Some(k)) {
+                site.lift = 0.0;
+            }
+        }
+        for p in self.players.iter_mut() {
+            if p.hoist.is_none() {
+                p.walker = None;
+            }
         }
 
         self.spawn(level);
@@ -1281,10 +1366,17 @@ impl Game {
         p.x += scroll_dx;
         p.y += scroll_d.y;
         // turning round where the camera turns (the return leg flies right to left)
-        if p.face != facing {
+        if p.cam_face != facing {
+            p.cam_face = facing;
             p.face = facing;
             p.tilt = 0.0;
         }
+        // the Midge has no bombs: the bomb key turns it round to fly (and shoot) the other way
+        if midge && inp.bomb && !p.bomb_was {
+            p.face = -p.face;
+            p.tilt = 0.0;
+        }
+        p.bomb_was = inp.bomb;
 
         if p.falling {
             // out of fuel: drop like a stone, nose down
@@ -1296,6 +1388,8 @@ impl Game {
 
         // input -> movement (direct, no inertia)
         let (mut mx, mut my) = (inp.mx, inp.my);
+        // level 3: sat on the ground while the pilot fetches something
+        let parked = midge && p.hoist.is_some();
         if let Some(m) = inp.mouse {
             let d = vec2(m.x + cam - p.x, m.y + cy - p.y);
             let len = d.length();
@@ -1308,7 +1402,10 @@ impl Game {
                 my = 0.0;
             }
         }
-        if p.hoist.is_some() {
+        if parked {
+            mx = 0.0;
+            my = 0.0;
+        } else if p.hoist.is_some() {
             mx *= 0.4;
             my *= 0.4;
         }
@@ -1328,7 +1425,7 @@ impl Game {
         let top = if p.small { 14.0 } else { 26.0 * cfg.scale };
         p.y = p.y.clamp(cy + HUD_H + top, cy + SCREEN_H - 10.0);
         // visual tilt eases in and out (nose down is positive, whichever way we face)
-        let fwd_in = mx * facing;
+        let fwd_in = mx * p.face;
         let mut target = fwd_in.clamp(-1.0, 1.0) * cfg.tilt_deg;
         // 45 degree dives: forward + down tips the nose 60 degrees down
         if dive > 0.0 && fwd_in > 0.3 && my > 0.3 {
@@ -1524,6 +1621,40 @@ impl Game {
         let p = &mut self.players[i];
         let belly = p.local(BELLY, cfg.scale);
         match p.hoist {
+            Some((s, t)) if self.midge => {
+                // the Midge sets down, the pilot climbs out, walks over, picks the load
+                // up, carries it back and climbs in (the scroll waits)
+                let site = &mut self.sites[s];
+                let t = t + dt;
+                let rest = level.ground_at(p.x, p.y - 30.0) - 11.0;
+                p.y += (rest - p.y) * (dt * 6.0).min(1.0);
+                p.tilt *= 1.0 - (dt * 6.0).min(1.0);
+                let x0 = p.x - 6.0 * p.face;
+                let dist = (site.x - x0).abs();
+                let (land, walk, grab) = (0.6, dist / WALK_SPEED, 0.5);
+                let dir = (site.x - x0).signum();
+                if t < land {
+                    p.walker = None;
+                } else if t < land + walk {
+                    p.walker = Some((x0 + dir * (t - land) * WALK_SPEED, false));
+                } else if t < land + walk + grab {
+                    p.walker = Some((site.x, false));
+                    if site.lift < 1.0 {
+                        site.lift = 1.0;
+                        self.sfx_queue.push(("door", 0.5));
+                    }
+                } else if t < land + 2.0 * walk + grab {
+                    p.walker = Some((site.x - dir * (t - land - walk - grab) * WALK_SPEED, true));
+                } else {
+                    p.walker = None;
+                    p.hoist = None;
+                    site.done = true;
+                    p.score += 1000;
+                    self.hoist_reward(i, s, level);
+                    return;
+                }
+                p.hoist = Some((s, t));
+            }
             Some((s, t)) => {
                 let site = &mut self.sites[s];
                 let t = t + dt;
@@ -1535,31 +1666,7 @@ impl Game {
                     site.done = true;
                     p.hoist = None;
                     p.score += 1000;
-                    match site.kind {
-                        HoistKind::Pilot => {
-                            p.lives += 1;
-                            self.message = Some(("PILOT RESCUED  +1 LIFE".into(), 2.0));
-                            self.sfx_queue.push(("extra-life", 0.8));
-                        }
-                        HoistKind::Cache => {
-                            p.fuel = 1.0;
-                            p.shield = 1.0;
-                            self.message = Some(("SUPPLIES  FUEL + SHIELD".into(), 2.0));
-                            self.sfx_queue.push(("fuel-up", 0.7));
-                            self.sfx_queue.push(("shield-on", 0.7));
-                        }
-                        HoistKind::Fuel => {
-                            p.fuel = 1.0;
-                            self.message = Some(("FUEL LIFTED  TANK FULL".into(), 2.0));
-                            self.sfx_queue.push(("fuel-up", 0.8));
-                        }
-                        HoistKind::Gallium => {
-                            p.score += 1500;
-                            self.gallium += 1;
-                            self.message = Some((format!("GALLIUM {}  OF {}", self.gallium, level.goal_gallium), 2.0));
-                            self.sfx_queue.push(("extra-life", 0.7));
-                        }
-                    }
+                    self.hoist_reward(i, s, level);
                 } else {
                     p.hoist = Some((s, t));
                 }
@@ -1567,8 +1674,17 @@ impl Game {
             None => {
                 let two = self.players[1].joined && !self.players[1].out;
                 let p = &mut self.players[i];
+                let midge = self.midge;
+                let ground = level.ground_at(p.x, p.y);
                 let near = self.sites.iter().position(|site| {
-                    (!site.two_only || two) && !site.done && (belly.x - site.x).abs() < 30.0 && belly.y < site.y && site.y - belly.y < cfg.hoist_height
+                    (!site.two_only || two)
+                        && !site.done
+                        && if midge {
+                            // low over flat ground near the load: set down and fetch it
+                            (p.x - site.x).abs() < WALK_REACH && belly.y < site.y && site.y - belly.y < 120.0 && (ground - site.y).abs() < 14.0
+                        } else {
+                            (belly.x - site.x).abs() < 30.0 && belly.y < site.y && site.y - belly.y < cfg.hoist_height
+                        }
                 });
                 // touch play: hovering in range for a moment lowers the hook by itself
                 p.crane_dwell = if near.is_some() && inp.auto_crane { p.crane_dwell + dt } else { 0.0 };
@@ -1580,6 +1696,37 @@ impl Game {
                         self.sfx_queue.push(("winch", 0.6));
                     }
                 }
+            }
+        }
+    }
+
+    /// What lifting / fetching site `s` gives player `i`.
+    fn hoist_reward(&mut self, i: usize, s: usize, level: &Level) {
+        let kind = self.sites[s].kind;
+        let p = &mut self.players[i];
+        match kind {
+            HoistKind::Pilot => {
+                p.lives += 1;
+                self.message = Some(("PILOT RESCUED  +1 LIFE".into(), 2.0));
+                self.sfx_queue.push(("extra-life", 0.8));
+            }
+            HoistKind::Cache => {
+                p.fuel = 1.0;
+                p.shield = 1.0;
+                self.message = Some(("SUPPLIES  FUEL + SHIELD".into(), 2.0));
+                self.sfx_queue.push(("fuel-up", 0.7));
+                self.sfx_queue.push(("shield-on", 0.7));
+            }
+            HoistKind::Fuel => {
+                p.fuel = 1.0;
+                self.message = Some(("FUEL LIFTED  TANK FULL".into(), 2.0));
+                self.sfx_queue.push(("fuel-up", 0.8));
+            }
+            HoistKind::Gallium => {
+                p.score += 1500;
+                self.gallium += 1;
+                self.message = Some((format!("GALLIUM {}  OF {}", self.gallium, level.goal_gallium), 2.0));
+                self.sfx_queue.push(("extra-life", 0.7));
             }
         }
     }
@@ -2700,15 +2847,27 @@ impl Game {
         }
     }
 
+    /// Level 3: back at the outpost without enough gallium. Back down the mine to try
+    /// again from stage 2: the canisters already lifted still count, the mine fills up
+    /// again (enemies, switches and gates reset) and the tanks are refilled.
+    fn send_back(&mut self, level: &Level) {
+        let (n, g) = (self.gallium, self.goal_gallium);
+        self.checkpoint = 1.min(self.sections.len() - 1);
+        for k in self.gone.iter_mut() {
+            *k = false;
+        }
+        level.open_cols.borrow_mut().clear();
+        self.doors.clear();
+        self.restart_at_checkpoint(level);
+        for p in self.players.iter_mut() {
+            p.fuel = 1.0;
+        }
+        self.message = Some((format!("ONLY {n} OF {g} GALLIUM  GO BACK DOWN"), 4.0));
+        self.sfx_queue.push(("shield-down", 0.8));
+    }
+
     /// The camera has reached the airbase: everyone heads for a pad.
     fn start_landing(&mut self) {
-        if self.goal_gallium > 0 && self.gallium < self.goal_gallium {
-            // back at the outpost without enough gallium: the mission has failed
-            self.phase = Phase::Over(0.0);
-            self.message = Some((format!("ONLY {} OF {} GALLIUM  MISSION FAILED", self.gallium, self.goal_gallium), 4.0));
-            self.sfx_queue.push(("shield-down", 0.8));
-            return;
-        }
         self.phase = Phase::Landing(0.0);
         self.message = Some(("HOME BASE  LAND ON THE PADS".into(), 3.0));
         self.shots.clear();
@@ -3590,8 +3749,8 @@ impl Game {
         }
         // hoist sites
         for s in &self.sites {
-            if !self.site_active(s) {
-                continue;
+            if !self.site_active(s) || self.midge && s.lift >= 1.0 {
+                continue; // (level 3: being carried by a pilot on foot, drawn below)
             }
             let rope_y = s.y - (s.y - self.hoist_belly_y(s)) * s.lift;
             let ex = &sp.ex;
@@ -3613,9 +3772,14 @@ impl Game {
                 for p in &self.players {
                     if p.alive && p.hoist.is_none() {
                         let belly = p.local(BELLY, self.cfg.scale);
-                        if (belly.x - s.x).abs() < 30.0 && belly.y < s.y && s.y - belly.y < self.cfg.hoist_height && ((t * 4.0) as i32) % 2 == 0 {
+                        let in_range = if self.midge {
+                            (p.x - s.x).abs() < WALK_REACH && belly.y < s.y && s.y - belly.y < 120.0
+                        } else {
+                            (belly.x - s.x).abs() < 30.0 && belly.y < s.y && s.y - belly.y < self.cfg.hoist_height
+                        };
+                        if in_range && ((t * 4.0) as i32) % 2 == 0 {
                             let c = if p.id == 0 { Color::new(0.35, 0.92, 1.0, 1.0) } else { Color::new(1.0, 0.42, 0.92, 1.0) };
-                            crate::pixel::draw_text_px_centered("CRANE", s.x, s.y - h - 14.0, 1.0, c, Some(Color::new(0.05, 0.03, 0.1, 1.0)));
+                            crate::pixel::draw_text_px_centered(if self.midge { "LAND" } else { "CRANE" }, s.x, s.y - h - 14.0, 1.0, c, Some(Color::new(0.05, 0.03, 0.1, 1.0)));
                             draw_triangle(vec2(s.x - 3.0, s.y - h - 7.0), vec2(s.x + 3.0, s.y - h - 7.0), vec2(s.x, s.y - h - 3.0), c);
                         }
                     }
@@ -3705,6 +3869,29 @@ impl Game {
         // players (P2 drawn above P1; fades when the ships overlap)
         for i in 0..2 {
             self.draw_player(i, level, sp);
+        }
+        // level 3: pilots out on foot fetching a load
+        for p in &self.players {
+            let (Some((x, carrying)), Some((k, _))) = (p.walker, p.hoist) else { continue };
+            let site = &self.sites[k];
+            let dir = if carrying { (p.x - site.x).signum() } else { (site.x - p.x).signum() };
+            let ph = sp.pilot_walk.size(1.0).y;
+            let gy = level.ground_at(x, site.y - 20.0);
+            let still = (x - site.x).abs() < 0.5 && !carrying;
+            let f = if still { 0 } else { ((t * 14.0) as usize) % 6 };
+            sp.pilot_walk.draw(p.id, f, x, gy - ph / 2.0, 1.0, 0.0, dir < 0.0, WHITE);
+            if carrying {
+                let ex = &sp.ex;
+                let sheet = match site.kind {
+                    HoistKind::Pilot => &ex.pilot[site.var.min(1)],
+                    HoistKind::Cache => &ex.cache,
+                    HoistKind::Fuel => &ex.fuel[2],
+                    HoistKind::Gallium => &sp.gallium,
+                };
+                let sc = 0.55;
+                let h = sheet.size(sc).y;
+                sheet.draw(0, 0, x, gy - ph + 4.0 - h / 2.0, sc, 0.0, false, WHITE);
+            }
         }
         for w in &self.walkers {
             if w.inside {
@@ -3869,7 +4056,7 @@ impl Game {
         gl_use_default_material();
 
         // hoist ropes
-        for p in &self.players {
+        for p in self.players.iter().filter(|_| !self.midge) {
             if let Some((s, _)) = p.hoist {
                 let belly = p.local(BELLY, self.cfg.scale);
                 let site = &self.sites[s];
@@ -4289,6 +4476,9 @@ fn fuel_variants(level: &Level) -> Vec<Option<usize>> {
         .map(|t| {
             if t.ch != 'F' {
                 return None;
+            }
+            if level.ship_midge {
+                return Some(2); // level 3: every fuel stack is fetched on foot
             }
             if level.col_at(t.x()).gtype == '=' {
                 return Some(1);

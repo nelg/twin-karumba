@@ -32,7 +32,7 @@ mod xm;
 
 use assets::{Sfx, Sprites};
 use game::{Game, Input, Phase};
-use level::{Level, SCREEN_H, SCREEN_W};
+use level::{Level, SCREEN_H, SCREEN_W, TILE};
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use macroquad::prelude::*;
 use pixel::{draw_text_px, draw_text_px_centered, Placeholders};
@@ -227,11 +227,79 @@ fn read_inputs(two: bool, mouse_mode: bool, mouse_pos: Vec2) -> [Input; 2] {
     if two { [p1, p2] } else { [p1, Input::default()] }
 }
 
+/// Autopilot in a maze: breadth-first search over the tiles (keeping a tile of clearance
+/// all round) to the far side, then steer for a tile a few steps along the way.
+fn maze_pilot(g: &Game, level: &Level, k: usize) -> Option<Input> {
+    use std::collections::VecDeque;
+    let p = &g.players[0];
+    let (c0, c1, r0, r1) = level.mazes[k];
+    let (x0, x1, y0, y1) = (c0 as i32 - 8, c1 as i32 + 8, r0 as i32 - 3, r1 as i32 + 4);
+    let (w, h) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
+    let centre = |c: i32, r: i32| vec2((c as f32 + 0.5) * TILE, (r as f32 + 0.5) * TILE);
+    let free = |c: i32, r: i32| (-1..=1).all(|dc| (-1..=1).all(|dr| { let q = centre(c + dc, r + dr); !level.solid(q.x, q.y) }));
+    let start = ((p.x / TILE) as i32, (p.y / TILE) as i32);
+    let idx = |c: i32, r: i32| ((r - y0) as usize) * w + (c - x0) as usize;
+    let inside = |c: i32, r: i32| c >= x0 && c <= x1 && r >= y0 && r <= y1;
+    if !inside(start.0, start.1) {
+        return None;
+    }
+    let mut prev = vec![usize::MAX; w * h];
+    let mut q = VecDeque::new();
+    // start from the nearest free tile
+    let mut s0 = None;
+    'find: for d in 0..4 {
+        for dc in -d..=d {
+            for dr in -d..=d {
+                let (c, r) = (start.0 + dc, start.1 + dr);
+                if inside(c, r) && free(c, r) {
+                    s0 = Some((c, r));
+                    break 'find;
+                }
+            }
+        }
+    }
+    let s0 = s0?;
+    prev[idx(s0.0, s0.1)] = idx(s0.0, s0.1);
+    q.push_back(s0);
+    let mut goal = None;
+    while let Some((c, r)) = q.pop_front() {
+        if c >= c1 as i32 + 3 {
+            goal = Some((c, r));
+            break;
+        }
+        for (dc, dr) in [(1, 0), (0, -1), (0, 1), (-1, 0)] {
+            let (nc, nr) = (c + dc, r + dr);
+            if inside(nc, nr) && prev[idx(nc, nr)] == usize::MAX && free(nc, nr) {
+                prev[idx(nc, nr)] = idx(c, r);
+                q.push_back((nc, nr));
+            }
+        }
+    }
+    let goal = goal?;
+    let mut chain = vec![idx(goal.0, goal.1)];
+    while *chain.last().unwrap() != idx(s0.0, s0.1) {
+        let n = prev[*chain.last().unwrap()];
+        chain.push(n);
+    }
+    chain.reverse();
+    let step = chain[chain.len().min(4) - 1];
+    let (tc, tr) = ((step % w) as i32 + x0, (step / w) as i32 + y0);
+    let t = centre(tc, tr);
+    let mx = ((t.x - p.x) / 20.0).clamp(-1.0, 1.0);
+    let my = ((t.y - p.y) / 20.0).clamp(-1.0, 1.0);
+    Some(Input { mx, my, fire: true, bomb: false, crane: true, mouse: None, auto_crane: false })
+}
+
 /// Simple autopilot used for automated screenshots/testing (TK_AUTOPILOT=1).
 fn autopilot(g: &Game, level: &Level) -> Input {
     let p = &g.players[0];
     if !p.alive {
         return Input::default();
+    }
+    if let Some(k) = g.maze {
+        if let Some(inp) = maze_pilot(g, level, k) {
+            return inp;
+        }
     }
     let f = g.facing;
     let mut lo = f32::MAX;
@@ -272,7 +340,7 @@ fn autopilot(g: &Game, level: &Level) -> Input {
         want = g.cam_x + SCREEN_W - 120.0; // through the laser gate
     }
     let mx = ((want - p.x) / 60.0).clamp(-1.0, 1.0);
-    Input { mx, my, fire: true, bomb: (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None, auto_crane: false }
+    Input { mx, my, fire: true, bomb: !g.midge && (g.time * 2.0) as i32 % 2 == 0, crane: true, mouse: None, auto_crane: false }
 }
 
 /// Where save files go: next to the executable in a single-file build, else beside assets/.
