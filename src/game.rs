@@ -1245,8 +1245,9 @@ impl Game {
         let fwd_x_rev = self.cam_x + SCREEN_W * (1.0 - self.cfg.forward_limit) + 8.0;
         let hurry = !self.held
             && self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && !p.falling && push(p, i) * fc > 0.3 && if fc > 0.0 { p.x >= fwd_x } else { p.x <= fwd_x_rev });
-        let target = if any_back { self.cfg.scroll_slow_back } else if hurry { self.cfg.scroll_hurry } else { 1.0 };
-        let rate = (1.0 - self.cfg.scroll_slow_back) / self.cfg.scroll_recover_s.max(0.01);
+        let slow = if self.midge { self.cfg.midge_slow_back } else { self.cfg.scroll_slow_back };
+        let target = if any_back { slow } else if hurry { self.cfg.scroll_hurry } else { 1.0 };
+        let rate = (1.0 - slow) / self.cfg.scroll_recover_s.max(0.01);
         self.scroll_mul += (target - self.scroll_mul).clamp(-rate * dt, rate * dt);
         let hoisting = self.players.iter().any(|p| p.hoist.is_some());
         let mut speed = level.scroll * TILE * level.scroll_factor(self.cam_x + SCREEN_W / 2.0, self.cfg.cave_factor) * self.scroll_mul;
