@@ -20,7 +20,7 @@
 - New music for the mines, "Deep Shift", with a clarinet lead for each player.
 
 ### The Midge
-- A proton cannon: hold back as you fire to shoot 35° up, forward to shoot 35° down,
+- A proton cannon: hold back as you fire to shoot 25° up, forward to shoot 35° down,
   or fly level and the bolt bends toward the nearest enemy ahead.
 - It's a plane, not a helicopter: holding back slows it down but never flies it
   backwards. The bomb key turns it round (an animated roll that takes under a second).
@@ -28,6 +28,10 @@
   pilot walks out, picks it up and carries it back. All fuel in level 3 is
   collected this way, and it all comes back if you lose a life.
 - Fuel matters: the mines are long, so fetch every fuel stack you pass.
+- On the 45° dives the view swings in gently over about 10 seconds, and the Midge
+  isn't carried down: you fly it down yourself (forward + down dips the nose 45°).
+- Shot boulders crack and crumble.
+- Restarting at stage 2 no longer puts you on top of the drone pad.
 
 ### Levels 1 and 2
 - More fuel stacks in the long gaps between fuel tanks.
