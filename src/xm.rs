@@ -66,6 +66,7 @@ pub struct Instrument {
 }
 
 pub struct Module {
+    #[allow(dead_code)] // the song title from the file, not shown anywhere yet
     pub name: String,
     pub channels: usize,
     pub orders: Vec<u8>,
@@ -371,10 +372,6 @@ impl Player {
         p
     }
 
-    pub fn channels(&self) -> usize {
-        self.chans.len()
-    }
-
     /// Sets how loud a channel should be (0..1); it fades there at `fade_per_s`.
     pub fn set_channel_gain(&mut self, ch: usize, g: f32) {
         if let Some(t) = self.target_gain.get_mut(ch) {
@@ -405,10 +402,6 @@ impl Player {
     /// Jumps to an order when the pattern playing now ends, so it stays in time.
     pub fn queue_order(&mut self, order: usize) {
         self.queued_order = Some(order);
-    }
-
-    pub fn order(&self) -> usize {
-        self.order
     }
 
     fn pattern(&self) -> Option<&Pattern> {

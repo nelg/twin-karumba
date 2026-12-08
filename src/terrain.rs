@@ -329,10 +329,6 @@ impl Terrain {
         self.chunks.retain(|&c, _| c + 3 >= a && c <= b + 3);
     }
 
-    pub fn draw_land(&self, cam_x: f32) {
-        self.draw_land_at(cam_x, 0.0);
-    }
-
     /// Draws the baked land; on tall maps only the strip of it in view.
     pub fn draw_land_at(&self, cam_x: f32, cam_y: f32) {
         let a = (cam_x.max(0.0) as usize) / CHUNK_W;
@@ -355,10 +351,6 @@ impl Terrain {
 
     /// Draws the three parallax layers (sky, far hills, mid hills), crossfading the
     /// palette over 200 px after each section colour change. Drawn in world space.
-    pub fn draw_sky(&self, level: &Level, cam_x: f32) {
-        self.draw_sky_at(level, cam_x, 0.0);
-    }
-
     pub fn draw_sky_at(&self, level: &Level, cam_x: f32, cam_y: f32) {
         if level.tall {
             // the palette where the view's centre is (the mine, or the surface above it)

@@ -214,10 +214,6 @@ impl Audio {
     pub fn set_music_volume(&self, v: f32) {
         self.state.lock().unwrap().music.vol = v;
     }
-
-    pub fn set_music(&self, playing: bool) {
-        self.state.lock().unwrap().music.playing = playing;
-    }
 }
 
 fn parse_wav(b: &[u8]) -> Option<Clip> {

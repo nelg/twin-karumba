@@ -58,6 +58,7 @@ pub struct Column {
 }
 
 pub struct Level {
+    #[allow(dead_code)] // the `name:` header line, not shown in game yet
     pub name: String,
     pub scroll: f32, // tiles per second
     pub cols: Vec<Column>,
@@ -104,6 +105,7 @@ pub struct Level {
     pub mazes: Vec<(usize, usize, usize, usize)>,
     pub goal_gallium: usize,
     pub ship_midge: bool,
+    #[allow(dead_code)] // the `music:` header; the songs are picked in tuning.json
     pub music: String,
     pub briefing: Option<String>,
     /// a radio message for the start of the last return-leg stage (the next radio_N
@@ -487,11 +489,6 @@ impl Level {
     /// Things with this letter, in column order.
     pub fn things_of(&self, ch: char) -> impl Iterator<Item = &Thing> {
         self.things.iter().filter(move |t| t.ch == ch)
-    }
-
-    /// Slope angle of the ground at x in degrees (0 = flat). Positive = rising to the right.
-    pub fn slope_deg(&self, x: f32) -> f32 {
-        self.slope_deg_at(x, 0.0)
     }
 
     /// Slope of the floor under (x, y).

@@ -10,8 +10,6 @@ pub enum AnimKind {
     Explosion,
     GroundBlast,
     Flak,
-    Muzzle(usize), // row
-    Spark,
 }
 
 pub struct Anim {
@@ -64,7 +62,6 @@ impl Fx {
         self.anims.retain(|a| {
             let n = match a.kind {
                 AnimKind::Flak => 6.0,
-                AnimKind::Muzzle(_) | AnimKind::Spark => 3.0,
                 _ => 8.0,
             };
             a.t < a.frame_time * n

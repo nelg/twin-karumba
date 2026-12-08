@@ -12,7 +12,7 @@
 use crate::assets::{Sfx, Sprites};
 use crate::fx::{AnimKind, Fx};
 use crate::level::{Level, SCREEN_H, SCREEN_W, TILE};
-use crate::pixel::{draw_text_px_centered, Placeholders};
+use crate::pixel::draw_text_px_centered;
 use crate::tuning::Cfg;
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
@@ -127,7 +127,6 @@ pub struct Player {
     pub turn_to: f32,
     /// how long the ship has hovered in crane range (auto crane)
     pub crane_dwell: f32,
-    pub alpha: f32,
     pub anim: f32,
 }
 
@@ -175,7 +174,6 @@ impl Player {
             turn_t: 0.0,
             turn_to: 1.0,
             crane_dwell: 0.0,
-            alpha: 1.0,
             anim: 0.0,
         }
     }
@@ -1237,7 +1235,6 @@ impl Game {
         // ---- forced scroll ----
         // how hard each player pushes left/right: keys, or where the mouse / finger target is
         let cam = self.cam_x;
-        let cy = self.cam_y;
         let push = |p: &Player, i: &Input| match i.mouse {
             Some(m) => ((m.x + cam - p.x) / 40.0).clamp(-1.0, 1.0),
             None => i.mx,
@@ -1361,7 +1358,6 @@ impl Game {
 
         // remove what scrolled away
         let cam = self.cam_x;
-        let cy = self.cam_y;
         let cy = self.cam_y;
         self.enemies.retain(|e| !e.dead && e.x > cam - 200.0 && e.x < cam + SCREEN_W + 900.0 && e.y < cy + 700.0 && e.y > cy - 300.0);
         self.bullets.retain(|b| !b.dead);
@@ -2079,7 +2075,6 @@ impl Game {
     fn update_swarms(&mut self, dt: f32) {
         let cfg = &self.cfg;
         let cam = self.cam_x;
-        let cy = self.cam_y;
         let players: Vec<(f32, f32, bool)> = self.players.iter().map(|p| (p.x, p.y, p.alive && !self.hidden[p.id])).collect();
         for s in &mut self.swarms {
             if s.kind != Kind::Whirler {
@@ -2672,7 +2667,6 @@ impl Game {
     /// Level 2 air: falling hot air balloons, thunderclouds and radio messages.
     fn update_air(&mut self, level: &Level, dt: f32) {
         let cam = self.cam_x;
-        let cy = self.cam_y;
         // shot-down hot air balloons crush whatever they fall on
         for k in 0..self.enemies.len() {
             let (kind, state, x, y, by) = {
@@ -2761,7 +2755,6 @@ impl Game {
 
     fn update_mates(&mut self, level: &Level, dt: f32) {
         let cam = self.cam_x;
-        let cy = self.cam_y;
         // they join once we are out of the base (its back wall has gone off the left
         // edge), so they never have to fly through the walls
         let out = level.hold_col.map_or(true, |h| cam > (h + 42) as f32 * TILE);
@@ -3763,7 +3756,7 @@ impl Game {
 
     // ============================================================== drawing
 
-    pub fn draw_world(&self, level: &Level, sp: &Sprites, ph: &Placeholders, glow: &Texture2D, add: &Material) {
+    pub fn draw_world(&self, level: &Level, sp: &Sprites, glow: &Texture2D, add: &Material) {
         let t = self.time;
         // airbase: pads and the building
         for (k, pad) in self.pads.iter().enumerate() {
@@ -3874,7 +3867,7 @@ impl Game {
         // enemies
         for e in &self.enemies {
             if !e.dead {
-                self.draw_enemy(e, level, sp, ph);
+                self.draw_enemy(e, level, sp);
             }
         }
         // clouds (the flight home over the mountain)
@@ -3989,7 +3982,6 @@ impl Game {
                 AnimKind::Explosion => sp.explosion.draw(0, f.min(7), a.x, a.y, a.scale, a.rot, false, WHITE),
                 AnimKind::GroundBlast => sp.ground_blast.draw(0, f.min(7), a.x, a.y, a.scale, 0.0, false, WHITE),
                 AnimKind::Flak => sp.flak.draw(0, f.min(5), a.x, a.y, a.scale, 0.0, false, WHITE),
-                _ => {}
             }
         }
         self.fx.draw_solid();
@@ -4019,11 +4011,8 @@ impl Game {
         }
         for a in &self.fx.anims {
             if a.t >= 0.0 {
-                if let AnimKind::Muzzle(_) = a.kind {
-                } else {
-                    let k = 1.0 - (a.t / (a.frame_time * 8.0)).min(1.0);
-                    g(a.x, a.y, 30.0 * a.scale, Color::new(1.0, 0.6, 0.25, 0.5 * k));
-                }
+                let k = 1.0 - (a.t / (a.frame_time * 8.0)).min(1.0);
+                g(a.x, a.y, 30.0 * a.scale, Color::new(1.0, 0.6, 0.25, 0.5 * k));
             }
         }
         // muzzle flashes
@@ -4258,11 +4247,10 @@ impl Game {
         }
     }
 
-    fn draw_enemy(&self, e: &Enemy, level: &Level, sp: &Sprites, ph: &Placeholders) {
+    fn draw_enemy(&self, e: &Enemy, level: &Level, sp: &Sprites) {
         let t = self.time;
         let w = WHITE;
         let ex = &sp.ex;
-        let _ = ph;
         let anim4 = ((e.t * 10.0) as usize) % 4;
         match e.kind {
             Kind::Fuel => ground_draw(&ex.fuel[e.var.min(1)], 0, e, false),

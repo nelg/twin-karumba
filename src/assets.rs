@@ -66,9 +66,6 @@ impl Sheet {
     pub fn from_tex(tex: Texture2D, fw: f32, fh: f32) -> Sheet {
         Sheet { tex, fw, fh }
     }
-    pub fn frames(&self) -> usize {
-        (self.tex.width() / self.fw) as usize
-    }
     /// Size of one frame in art px at the given scale.
     pub fn size(&self, scale: f32) -> Vec2 {
         vec2(self.fw * 0.5 * scale, self.fh * 0.5 * scale)
@@ -139,6 +136,7 @@ pub struct Sprites {
     pub muzzle: Sheet,
     pub explosion: Sheet,
     pub ground_blast: Sheet,
+    #[allow(dead_code)] // art loaded but not drawn yet
     pub spark: Sheet,
     pub flak: Sheet,
     pub e_bullet: Sheet,
@@ -172,8 +170,10 @@ pub struct Sprites {
     pub proton: Sheet,
     pub spider: Sheet,
     pub boulder: Sheet,
+    #[allow(dead_code)] // art loaded but not drawn yet
     pub boulder_break: Sheet,
     pub gallium: Sheet,
+    #[allow(dead_code)] // art loaded but not drawn yet
     pub door: Sheet,
     pub crusher: Sheet,
     pub gate_beam: Sheet,
