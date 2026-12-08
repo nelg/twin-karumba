@@ -287,7 +287,9 @@ fn maze_pilot(g: &Game, level: &Level, k: usize) -> Option<Input> {
     let t = centre(tc, tr);
     let mx = ((t.x - p.x) / 20.0).clamp(-1.0, 1.0);
     let my = ((t.y - p.y) / 20.0).clamp(-1.0, 1.0);
-    Some(Input { mx, my, fire: true, bomb: false, crane: true, mouse: None, auto_crane: false })
+    // the Midge can't fly backwards: turn round (bomb key) when the way goes the other way
+    let turn = mx * p.face < -0.7 && !p.bomb_was && p.turn_t <= 0.0;
+    Some(Input { mx, my, fire: true, bomb: turn, crane: true, mouse: None, auto_crane: false })
 }
 
 /// Simple autopilot used for automated screenshots/testing (TK_AUTOPILOT=1).

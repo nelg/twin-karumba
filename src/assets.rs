@@ -90,6 +90,24 @@ impl Sheet {
             },
         );
     }
+    /// Like `draw`, but squashed across to `sx` (0..1) of its width, still centred.
+    pub fn draw_squash(&self, row: usize, frame: usize, x: f32, y: f32, scale: f32, sx: f32, rot: f32, flip: bool, color: Color) {
+        let s = self.size(scale);
+        let w = s.x * sx;
+        draw_texture_ex(
+            &self.tex,
+            x - w / 2.0,
+            y - s.y / 2.0,
+            color,
+            DrawTextureParams {
+                dest_size: Some(vec2(w, s.y)),
+                source: Some(Rect::new(frame as f32 * self.fw, row as f32 * self.fh, self.fw, self.fh)),
+                rotation: rot,
+                flip_x: flip,
+                ..Default::default()
+            },
+        );
+    }
     /// Draw with a custom size (stretch), top-left anchored at (x,y), rotated about `pivot`.
     pub fn draw_stretch(&self, row: usize, frame: usize, x: f32, y: f32, w: f32, h: f32, rot: f32, pivot: Vec2, color: Color) {
         draw_texture_ex(

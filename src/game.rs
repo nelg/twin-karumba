@@ -28,6 +28,8 @@ const BELLY: Vec2 = vec2(-10.0, 18.0);
 /// Level 3 fetch on foot: how far the load may be from the Midge, and walking speed (px/s).
 const WALK_REACH: f32 = 110.0;
 const WALK_SPEED: f32 = 70.0;
+/// How long the Midge takes to turn round (s).
+const TURN_S: f32 = 0.8;
 const HITBOX_CENTRE: Vec2 = vec2(14.0, -3.0);
 const LIVES_DIGIT: Vec2 = vec2(32.5, -10.5); // px-meta kx2.lives_digit
 
@@ -120,6 +122,9 @@ pub struct Player {
     /// key last frame (on the Midge it turns the ship round instead)
     pub cam_face: f32,
     pub bomb_was: bool,
+    /// the Midge turning round: time left (0 = not turning) and the way it will face
+    pub turn_t: f32,
+    pub turn_to: f32,
     /// how long the ship has hovered in crane range (auto crane)
     pub crane_dwell: f32,
     pub alpha: f32,
@@ -167,6 +172,8 @@ impl Player {
             walker: None,
             cam_face: 1.0,
             bomb_was: false,
+            turn_t: 0.0,
+            turn_to: 1.0,
             crane_dwell: 0.0,
             alpha: 1.0,
             anim: 0.0,
@@ -997,7 +1004,8 @@ impl Game {
             self.maze = None;
             self.cam_off = Vec2::ZERO;
             for (k, m) in level.mazes.iter().enumerate() {
-                self.maze_done[k] = (m.0 as f32 * TILE) < self.cam_x + SCREEN_W * 0.5 || self.path_s > 0.0 && self.facing < 0.0;
+                // restarting at the stage marker just before a maze flies it again
+                self.maze_done[k] = (m.1 as f32 * TILE) < self.cam_x || self.path_s > 0.0 && self.facing < 0.0;
             }
             // holds already behind the camera stay let go
             for (k, &c) in level.hold_cols.iter().enumerate() {
@@ -1085,6 +1093,7 @@ impl Game {
         p.invuln = invuln;
         p.face = self.facing;
         p.cam_face = self.facing;
+        p.turn_t = 0.0;
         p.tilt = 0.0;
         p.hoist = None;
         p.reload_t = 10.0;
@@ -1228,10 +1237,14 @@ impl Game {
             Some(m) => ((m.x + cam - p.x) / 40.0).clamp(-1.0, 1.0),
             None => i.mx,
         };
-        let any_back = self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && push(p, i) < -0.3);
-        // pushing forward against the right-hand limit hurries the scroll along (low on fuel?)
+        // (pushes are measured along the way the camera is going: the return leg of level 3 flies right to left)
+        let fc = self.facing;
+        let any_back = self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && push(p, i) * fc < -0.3);
+        // pushing forward against the forward limit hurries the scroll along (low on fuel?)
         let fwd_x = self.cam_x + SCREEN_W * self.cfg.forward_limit - 8.0;
-        let hurry = !self.held && self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && !p.falling && push(p, i) > 0.3 && p.x >= fwd_x);
+        let fwd_x_rev = self.cam_x + SCREEN_W * (1.0 - self.cfg.forward_limit) + 8.0;
+        let hurry = !self.held
+            && self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && !p.falling && push(p, i) * fc > 0.3 && if fc > 0.0 { p.x >= fwd_x } else { p.x <= fwd_x_rev });
         let target = if any_back { self.cfg.scroll_slow_back } else if hurry { self.cfg.scroll_hurry } else { 1.0 };
         let rate = (1.0 - self.cfg.scroll_slow_back) / self.cfg.scroll_recover_s.max(0.01);
         self.scroll_mul += (target - self.scroll_mul).clamp(-rate * dt, rate * dt);
@@ -1377,15 +1390,29 @@ impl Game {
         // turning round where the camera turns (the return leg flies right to left)
         if p.cam_face != facing {
             p.cam_face = facing;
-            p.face = facing;
-            p.tilt = 0.0;
+            if midge && p.face != facing && p.turn_t <= 0.0 {
+                p.turn_t = TURN_S;
+                p.turn_to = facing;
+            } else if !midge {
+                p.face = facing;
+                p.tilt = 0.0;
+            }
         }
         // the Midge has no bombs: the bomb key turns it round to fly (and shoot) the other way
-        if midge && inp.bomb && !p.bomb_was {
-            p.face = -p.face;
-            p.tilt = 0.0;
+        if midge && inp.bomb && !p.bomb_was && p.turn_t <= 0.0 {
+            p.turn_t = TURN_S;
+            p.turn_to = -p.face;
         }
         p.bomb_was = inp.bomb;
+        // the turn itself: a flat roll-over; the nose comes round halfway through
+        if p.turn_t > 0.0 {
+            p.turn_t = (p.turn_t - dt).max(0.0);
+            if p.turn_t <= TURN_S * 0.5 {
+                p.face = p.turn_to;
+            }
+            p.tilt *= 1.0 - (dt * 8.0).min(1.0);
+        }
+        let turning = p.turn_t > 0.0;
 
         if p.falling {
             // out of fuel: drop like a stone, nose down
@@ -1414,6 +1441,12 @@ impl Game {
         if parked {
             mx = 0.0;
             my = 0.0;
+        } else if turning {
+            mx = 0.0; // no thrust either way while coming round
+        } else if midge && mx * p.face < 0.0 {
+            // the Midge is a plane, not a chopper: pulling back only brakes (the scroll slows),
+            // it never flies backwards; turn round (bomb key) to fly the other way
+            mx = 0.0;
         } else if p.hoist.is_some() {
             mx *= 0.4;
             my *= 0.4;
@@ -1467,7 +1500,7 @@ impl Game {
         if self.real_fuel && i == 0 && (self.time * 2.0) as i32 != ((self.time - dt) * 2.0) as i32 {
             let (cx, cy, sec, gal) = (self.cam_x, self.cam_y, self.checkpoint, self.gallium);
             let p = &self.players[0];
-            println!("FUEL t={:.1} fuel={:.3} sec={} gallium={} cam={:.0},{:.0} x={:.0} hoist={}", self.time, p.fuel, sec + 1, gal, cx, cy, p.x, p.hoist.is_some());
+            println!("FUEL t={:.1} fuel={:.3} sec={} gallium={} cam={:.0},{:.0} x={:.0} hoist={} face={} turn={:.2}", self.time, p.fuel, sec + 1, gal, cx, cy, p.x, p.hoist.is_some(), p.face, p.turn_t);
         }
         let p = &mut self.players[i];
 
@@ -1553,7 +1586,7 @@ impl Game {
                 p.laser_snd = 0.25;
                 self.sfx_queue.push(("laser", 0.35));
             }
-        } else if inp.fire && p.fire_cd <= 0.0 {
+        } else if inp.fire && p.fire_cd <= 0.0 && p.turn_t <= 0.0 {
             let mine = self.bullets.iter().filter(|b| b.owner == i).count();
             if mine < cfg.max_bullets {
                 let mut a = p.tilt.to_radians();
@@ -4163,11 +4196,21 @@ impl Game {
             // the KX-M Midge: 4 frames, row 1 while the proton pods fire
             let f = ((p.anim * 12.0) as usize) % 4;
             let r = if p.muzzle_t > -0.05 { 1 } else { 0 };
-            sp.midge[i].draw(r, f, p.x, p.y + bob, 1.0, rot, p.face < 0.0, col);
+            // turning round: the ship rolls over, narrowing to edge-on and widening the other
+            // way, with a little hop and the far (darker) side showing past halfway
+            let u = 1.0 - p.turn_t / TURN_S;
+            let (sx, lift, shade) = if p.turn_t > 0.0 {
+                ((PI * u).cos().abs().max(0.08), -(PI * u).sin() * 7.0, 1.0 - 0.35 * (PI * u).sin())
+            } else {
+                (1.0, 0.0, 1.0)
+            };
+            let c2 = Color::new(col.r * shade, col.g * shade, col.b * shade, col.a);
+            let y = p.y + bob + lift;
+            sp.midge[i].draw_squash(r, f, p.x, y, 1.0, sx, rot, p.face < 0.0, c2);
             if p.shield > 0.0 {
                 let f = if p.shield_flash > 0.0 { 8 } else { ((p.anim * 12.0) as usize) % 8 };
                 let a = 0.55 + 0.45 * p.shield;
-                sp.shield[i].draw(0, f, p.x, p.y + bob, 0.42, rot, p.face < 0.0, Color::new(1.0, 1.0, 1.0, a * alpha));
+                sp.shield[i].draw(0, f, p.x, y, 0.42, rot, p.face < 0.0, Color::new(1.0, 1.0, 1.0, a * alpha));
             }
             return;
         }
