@@ -1445,8 +1445,10 @@ impl Game {
             mx = 0.0; // no thrust either way while coming round
         } else if midge && mx * p.face < 0.0 {
             // the Midge is a plane, not a chopper: pulling back only brakes (the scroll slows),
-            // it never flies backwards; turn round (bomb key) to fly the other way
+            // it never flies backwards; turn round (bomb key) to fly the other way.
+            // Braking also makes climbs and descents slow and gentle.
             mx = 0.0;
+            my *= 0.45;
         } else if p.hoist.is_some() {
             mx *= 0.4;
             my *= 0.4;
