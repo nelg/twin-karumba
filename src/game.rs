@@ -875,6 +875,33 @@ impl Game {
         (last, vec2(d.x.signum(), 0.0))
     }
 
+    /// The camera on tall maps: the path averaged over a window of `path_ease_s` seconds
+    /// of scrolling, so the view eases into and out of each 45 degree leg instead of
+    /// turning at once. Returns the view top-left and the way it's moving (x: -1 or 1,
+    /// y: -1..1, 1 = a full 45 degree dive).
+    pub fn cam_at(level: &Level, s: f32, ease_s: f32) -> (Vec2, Vec2) {
+        let total = Self::path_len(level);
+        let pos = |s: f32| -> Vec2 {
+            let half = (ease_s * level.scroll * TILE * 0.5).min(s).min(total - s).max(0.0);
+            if half < 1.0 {
+                return Self::path_at(level, s).0;
+            }
+            const N: usize = 24;
+            let mut sum = Vec2::ZERO;
+            for k in 0..=N {
+                let w = if k == 0 || k == N { 0.5 } else { 1.0 };
+                sum += Self::path_at(level, s - half + 2.0 * half * k as f32 / N as f32).0 * w;
+            }
+            sum / N as f32
+        };
+        let p = pos(s);
+        let d = pos((s + 4.0).min(total)) - pos((s - 4.0).max(0.0));
+        let raw = Self::path_at(level, s).1;
+        let m = d.x.abs().max(d.y.abs());
+        let dir = if m < 0.01 { raw } else { vec2(if d.x.abs() < 0.05 * m { raw.x } else { d.x.signum() }, d.y / m) };
+        (p, dir)
+    }
+
     /// Tall maps: where along the path each section starts. Marker digits count when
     /// the camera first reaches their column; the return-leg stages (stages_back) when
     /// the view's centre comes closest to their spot.
@@ -925,11 +952,11 @@ impl Game {
                 self.maze = None;
                 self.maze_done[k] = true;
                 let mut s = self.path_s;
-                while s < total && Self::path_at(level, s).0.x < self.cam_x {
+                while s < total && Self::cam_at(level, s, self.cfg.path_ease_s).0.x < self.cam_x {
                     s += 1.0;
                 }
                 self.path_s = s;
-                self.cam_off = vec2(self.cam_x, self.cam_y) - Self::path_at(level, s).0;
+                self.cam_off = vec2(self.cam_x, self.cam_y) - Self::cam_at(level, s, self.cfg.path_ease_s).0;
             } else {
                 self.held = true;
                 self.facing = 1.0;
@@ -980,7 +1007,7 @@ impl Game {
             }
         }
         self.path_s = s.max(self.path_s);
-        let (pos, dir) = Self::path_at(level, self.path_s);
+        let (pos, dir) = Self::cam_at(level, self.path_s, self.cfg.path_ease_s);
         self.cam_off *= 1.0 - (dt * 2.5).min(1.0);
         self.cam_x = pos.x + self.cam_off.x;
         self.cam_y = pos.y + self.cam_off.y;
@@ -999,7 +1026,7 @@ impl Game {
         self.cam_x = self.checkpoint_cam(level);
         if level.tall {
             self.path_s = if self.checkpoint == 0 { 0.0 } else { (self.sec_s.get(self.checkpoint).copied().unwrap_or(0.0) - 3.0 * TILE).max(0.0) };
-            let (pos, dir) = Self::path_at(level, self.path_s);
+            let (pos, dir) = Self::cam_at(level, self.path_s, self.cfg.path_ease_s);
             self.cam_x = pos.x;
             self.cam_y = pos.y;
             self.facing = if dir.x < 0.0 { -1.0 } else { 1.0 };
@@ -1388,7 +1415,11 @@ impl Game {
         p.reload_t += dt;
         p.muzzle_t -= dt;
         p.x += scroll_dx;
-        p.y += scroll_d.y;
+        // the Midge is a plane: when the view swings down (or up) a 45 degree leg it isn't
+        // carried along, the pilot has to fly it down (or up); the screen edge still pushes
+        if !midge {
+            p.y += scroll_d.y;
+        }
         // turning round where the camera turns (the return leg flies right to left)
         if p.cam_face != facing {
             p.cam_face = facing;
@@ -1440,6 +1471,8 @@ impl Game {
                 my = 0.0;
             }
         }
+        // which way the stick is pushed, before braking takes the push back away (proton aim)
+        let aim_push = mx * p.face;
         if parked {
             mx = 0.0;
             my = 0.0;
@@ -1456,7 +1489,9 @@ impl Game {
             my *= 0.4;
         }
         p.x += mx * cfg.speed_x * dt;
-        p.y += my * cfg.speed_y * dt;
+        // the Midge dives more gently than it climbs
+        let down_speed = if midge { cfg.midge_down_speed } else { cfg.speed_y };
+        p.y += my * if my > 0.0 { down_speed } else { cfg.speed_y } * dt;
         p.move_x = mx;
         let half_w = if p.small { 34.0 } else { 64.0 * cfg.scale };
         // the whole screen is open while the camera waits at the laser bank
@@ -1473,9 +1508,9 @@ impl Game {
         // visual tilt eases in and out (nose down is positive, whichever way we face)
         let fwd_in = mx * p.face;
         let mut target = fwd_in.clamp(-1.0, 1.0) * cfg.tilt_deg;
-        // 45 degree dives: forward + down tips the nose 60 degrees down
-        if dive > 0.0 && fwd_in > 0.3 && my > 0.3 {
-            target = 60.0;
+        // 45 degree dives: forward + down tips the nose down (the Midge a little less)
+        if dive > 0.3 && fwd_in > 0.3 && my > 0.3 {
+            target = if midge { cfg.midge_dive_deg } else { 60.0 };
         }
         p.tilt += (target - p.tilt) * (dt * if target.abs() > 30.0 || p.tilt.abs() > 30.0 { 6.0 } else { 10.0 }).min(1.0);
 
@@ -1596,15 +1631,15 @@ impl Game {
                 let mut a = p.tilt.to_radians();
                 let (mut from, mut speed) = (tip, cfg.bullet_speed);
                 if midge {
-                    // proton cannon: pull back fires 35 degrees up, push forward 35 down; level,
+                    // proton cannon: pull back fires up (40 degrees), push forward down (35); level,
                     // the bolt bends up to 5 degrees toward the nearest enemy ahead
                     from = vec2(p.x + 30.0 * p.face, p.y + 2.0);
                     speed = cfg.bullet_speed * 1.15;
-                    let push = mx * p.face;
+                    let push = aim_push;
                     a = if push < -0.3 {
-                        -35f32.to_radians()
+                        -cfg.proton_up_deg.to_radians()
                     } else if push > 0.3 {
-                        35f32.to_radians()
+                        cfg.proton_down_deg.to_radians()
                     } else {
                         let face = p.face;
                         let near = self
@@ -3182,6 +3217,11 @@ impl Game {
         } else if kind == Kind::Rock {
             self.fx.sparks(x, y + 6.0, 10, 120.0, Color::new(0.8, 0.7, 0.6, 1.0));
             return;
+        } else if kind == Kind::Boulder {
+            // no fireball: it cracks and crumbles into rubble
+            self.fx.anim(AnimKind::BoulderBreak, x, y, 0.0, 0.08, 1.0);
+            self.fx.sparks(x, y, 14, 140.0, Color::new(0.75, 0.55, 0.4, 1.0));
+            self.sfx_queue.push(("explode-small", 0.6));
         } else {
             self.fx.explode(x, y, if big { 1.5 } else { 1.0 });
             self.sfx_queue.push((if big { "explode-big" } else { "explode-small" }, 0.6));
@@ -3982,6 +4022,7 @@ impl Game {
                 AnimKind::Explosion => sp.explosion.draw(0, f.min(7), a.x, a.y, a.scale, a.rot, false, WHITE),
                 AnimKind::GroundBlast => sp.ground_blast.draw(0, f.min(7), a.x, a.y, a.scale, 0.0, false, WHITE),
                 AnimKind::Flak => sp.flak.draw(0, f.min(5), a.x, a.y, a.scale, 0.0, false, WHITE),
+                AnimKind::BoulderBreak => sp.boulder_break.draw(0, f.min(6), a.x, a.y, a.scale, 0.0, false, WHITE),
             }
         }
         self.fx.draw_solid();
@@ -4011,8 +4052,10 @@ impl Game {
         }
         for a in &self.fx.anims {
             if a.t >= 0.0 {
-                let k = 1.0 - (a.t / (a.frame_time * 8.0)).min(1.0);
-                g(a.x, a.y, 30.0 * a.scale, Color::new(1.0, 0.6, 0.25, 0.5 * k));
+                if a.kind != AnimKind::BoulderBreak {
+                    let k = 1.0 - (a.t / (a.frame_time * 8.0)).min(1.0);
+                    g(a.x, a.y, 30.0 * a.scale, Color::new(1.0, 0.6, 0.25, 0.5 * k));
+                }
             }
         }
         // muzzle flashes

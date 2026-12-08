@@ -170,7 +170,6 @@ pub struct Sprites {
     pub proton: Sheet,
     pub spider: Sheet,
     pub boulder: Sheet,
-    #[allow(dead_code)] // art loaded but not drawn yet
     pub boulder_break: Sheet,
     pub gallium: Sheet,
     #[allow(dead_code)] // art loaded but not drawn yet

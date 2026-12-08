@@ -59,6 +59,14 @@ pub struct Cfg {
     pub scroll_slow_back: f32,
     /// level 3's Midge brakes harder when pulling back
     pub midge_slow_back: f32,
+    /// tall maps: seconds of scrolling the camera takes to swing into or out of a 45 degree leg
+    pub path_ease_s: f32,
+    /// the Midge: top speed going down (art px/s), and how far the nose dips on a dive
+    pub midge_down_speed: f32,
+    pub midge_dive_deg: f32,
+    /// the Midge's proton cannon: degrees up (pulling back) and down (pushing forward)
+    pub proton_up_deg: f32,
+    pub proton_down_deg: f32,
     pub scroll_recover_s: f32,
     /// scroll speed while a player pushes forward at the right-hand limit (hurry up)
     pub scroll_hurry: f32,
@@ -196,6 +204,11 @@ impl Cfg {
             forward_limit: t.f("player.flight.forward_limit_screen_frac", 0.75),
             scroll_slow_back: t.f("player.flight.scroll_slow_when_back", 0.6),
             midge_slow_back: t.f("player.flight.midge_scroll_slow_when_back", 0.35),
+            path_ease_s: t.f("level_flow.camera_path_ease_s", 10.0),
+            midge_down_speed: t.f("player.flight.midge_down_speed", 130.0),
+            midge_dive_deg: t.f("player.flight.midge_dive_deg", 45.0),
+            proton_up_deg: t.f("player.flight.proton_up_deg", 40.0),
+            proton_down_deg: t.f("player.flight.proton_down_deg", 35.0),
             scroll_recover_s: t.f("player.flight.scroll_recover_s", 0.3),
             scroll_hurry: t.f("player.flight.scroll_hurry", 1.8),
             tilt_deg: t.f("player.flight.tilt_deg", 7.0),

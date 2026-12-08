@@ -10,6 +10,8 @@ pub enum AnimKind {
     Explosion,
     GroundBlast,
     Flak,
+    /// a boulder the proton cannon broke: it cracks, then crumbles (7 frames)
+    BoulderBreak,
 }
 
 pub struct Anim {
@@ -62,6 +64,7 @@ impl Fx {
         self.anims.retain(|a| {
             let n = match a.kind {
                 AnimKind::Flak => 6.0,
+                AnimKind::BoulderBreak => 7.0,
                 _ => 8.0,
             };
             a.t < a.frame_time * n
