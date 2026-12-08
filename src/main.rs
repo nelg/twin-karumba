@@ -351,7 +351,11 @@ fn autopilot(g: &Game, level: &Level) -> Input {
     if g.held && level.tall {
         want = g.cam_x + SCREEN_W - 120.0; // through the laser gate
     }
-    let mx = ((want - p.x) / 60.0).clamp(-1.0, 1.0);
+    let mut mx = ((want - p.x) / 60.0).clamp(-1.0, 1.0);
+    // the Midge can't fly backwards: pulling back only brakes the scroll, so the autopilot never does
+    if g.midge && mx * f < 0.0 {
+        mx = 0.0;
+    }
     // shoot whatever is lined up ahead (every shot costs a little fuel)
     let band = if g.midge { 260.0 } else { 40.0 };
     let fire = g.enemies.iter().any(|e| ahead(e) && (e.y - p.y).abs() < band);

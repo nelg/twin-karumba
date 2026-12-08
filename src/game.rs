@@ -630,6 +630,9 @@ pub struct Game {
     pub god: bool,
     /// test (TK_REALFUEL): with TK_GOD, fuel still runs out (logged every half second)
     pub real_fuel: bool,
+    /// test log: enemies that came on screen (that can be destroyed) and how many players destroyed
+    pub seen: u32,
+    pub kills: u32,
 }
 
 impl Game {
@@ -757,6 +760,8 @@ impl Game {
             hiscore,
             god: false,
             real_fuel: false,
+            seen: 0,
+            kills: 0,
         };
         if level.tall {
             g.setup_path_sections(level);
@@ -1503,7 +1508,7 @@ impl Game {
         if self.real_fuel && i == 0 && (self.time * 2.0) as i32 != ((self.time - dt) * 2.0) as i32 {
             let (cx, cy, sec, gal) = (self.cam_x, self.cam_y, self.checkpoint, self.gallium);
             let p = &self.players[0];
-            println!("FUEL t={:.1} fuel={:.3} sec={} gallium={} cam={:.0},{:.0} x={:.0} hoist={} face={} turn={:.2}", self.time, p.fuel, sec + 1, gal, cx, cy, p.x, p.hoist.is_some(), p.face, p.turn_t);
+            println!("FUEL t={:.1} fuel={:.3} sec={} gallium={} cam={:.0},{:.0} x={:.0} hoist={} face={} turn={:.2} kills={}/{} score={}", self.time, p.fuel, sec + 1, gal, cx, cy, p.x, p.hoist.is_some(), p.face, p.turn_t, self.kills, self.seen, p.score);
         }
         let p = &mut self.players[i];
 
@@ -1938,11 +1943,13 @@ impl Game {
                 // 2 players: twice the enemies. Each gets a twin a little way off.
                 if self.two_active() {
                     if let Some(twin) = self.twin_of(&e, level) {
+                        self.count_seen(twin.kind);
                         self.enemies.push(twin);
                     }
                 }
                 let mut e = e;
                 e.src = i;
+                self.count_seen(e.kind);
                 self.enemies.push(e);
             }
         }
@@ -2045,6 +2052,7 @@ impl Game {
                 e.x = self.cam_x + SCREEN_W + 200.0; // placed by the pattern
             }
             e.cd = gen_range(1.0, 3.0);
+            self.count_seen(e.kind);
             self.enemies.push(e);
         }
         if !copy {
@@ -3115,6 +3123,12 @@ impl Game {
         }
     }
 
+    fn count_seen(&mut self, k: Kind) {
+        if !matches!(k, Kind::Gate | Kind::Crusher | Kind::Pad) {
+            self.seen += 1;
+        }
+    }
+
     fn kill_one(&mut self, k: usize, by: Option<usize>, blasts: &mut Vec<(f32, f32, Option<usize>)>) {
         let e = &mut self.enemies[k];
         if e.dead {
@@ -3122,6 +3136,9 @@ impl Game {
         }
         e.dead = true;
         let (kind, x, y, src) = (e.kind, e.x, e.y, e.src);
+        if by.is_some() {
+            self.kills += 1;
+        }
         // in the base (section 6 on), shot mines, rocks and the bank stay gone after a restart
         if self.level_no == 1 && matches!(kind, Kind::Mine | Kind::Rock | Kind::Bank) && src < self.gone.len() {
             let base = self.sections.iter().find(|s| s.1 == 6).map(|s| s.0 as f32 * TILE);
