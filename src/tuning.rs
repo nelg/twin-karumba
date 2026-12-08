@@ -207,7 +207,7 @@ impl Cfg {
             path_ease_s: t.f("level_flow.camera_path_ease_s", 10.0),
             midge_down_speed: t.f("player.flight.midge_down_speed", 130.0),
             midge_dive_deg: t.f("player.flight.midge_dive_deg", 45.0),
-            proton_up_deg: t.f("player.flight.proton_up_deg", 40.0),
+            proton_up_deg: t.f("player.flight.proton_up_deg", 25.0),
             proton_down_deg: t.f("player.flight.proton_down_deg", 35.0),
             scroll_recover_s: t.f("player.flight.scroll_recover_s", 0.3),
             scroll_hurry: t.f("player.flight.scroll_hurry", 1.8),

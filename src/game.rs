@@ -1631,7 +1631,7 @@ impl Game {
                 let mut a = p.tilt.to_radians();
                 let (mut from, mut speed) = (tip, cfg.bullet_speed);
                 if midge {
-                    // proton cannon: pull back fires up (40 degrees), push forward down (35); level,
+                    // proton cannon: pull back fires up (25 degrees), push forward down (35); level,
                     // the bolt bends up to 5 degrees toward the nearest enemy ahead
                     from = vec2(p.x + 30.0 * p.face, p.y + 2.0);
                     speed = cfg.bullet_speed * 1.15;
