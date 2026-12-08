@@ -13,7 +13,7 @@ Ready-made builds for Windows, macOS and Linux are on the [releases page](https:
 - **Linux** (x86-64): unpack `twin-karumba-linux-x86_64.tar.gz` and run `./twin-karumba`.
 - **Android** (8.0 or newer, 64-bit ARM): open `twin-karumba-android.apk` on the phone and allow installing from that app when asked. It isn't on Google Play.
 
-The builds come from `.github/workflows/build.yml` on every push. To publish a release, set `version` in Cargo.toml and run `git push origin main:release`: the pipeline creates release `v<version>` with the three files.
+The builds come from `.github/workflows/build.yml` on every push. To publish a release, add a `## v<version>` section to CHANGELOG.md (it becomes the release notes), set `version` in Cargo.toml and run `git push origin main:release`: the pipeline creates release `v<version>` with the three files.
 
 Build it yourself (any OS):
 

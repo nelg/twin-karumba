@@ -1,0 +1,42 @@
+# Changes
+
+## v0.3.0: Level 3, the Gallium Mines
+
+### New: level 3
+- Land at the Mars outpost at the end of level 2 for a briefing, then fly into the
+  gallium mines under Mars in a new small fighter, the KX-M Midge.
+- Find and bring back all 6 gallium canisters. Some sit in caches along the way and
+  some at the dead ends of the mazes. Land short of 6 and you are sent back into the
+  mine to find the rest (the canisters you already hold are kept).
+- 10 stages: the mine head with 45° dives down the entrances, two mazes, the ore
+  galleries, the security sector with roof lasers, gates and crushers, spider
+  caverns, the boulder run and the gallium vault, then the narrow exit shaft and
+  the flight back to the outpost, both flown right to left.
+- Mazes: the scroll stops and you fly in any direction through the tunnels. Each
+  maze starts its own stage, so dying there doesn't send you far back.
+- New hazards and enemies: giant cave spiders and webs, rolling boulders (only the
+  proton cannon stops them), falling rocks, floating mines, security lasers,
+  crushers, mine carts, roof guns and tanks.
+- New music for the mines, "Deep Shift", with a clarinet lead for each player.
+
+### The Midge
+- A proton cannon: hold back as you fire to shoot 35° up, forward to shoot 35° down,
+  or fly level and the bolt bends toward the nearest enemy ahead.
+- It's a plane, not a helicopter: holding back slows it down but never flies it
+  backwards. The bomb key turns it round (an animated roll that takes under a second).
+- No crane: press the crane key next to fuel or gallium and the Midge lands, the
+  pilot walks out, picks it up and carries it back. All fuel in level 3 is
+  collected this way, and it all comes back if you lose a life.
+- Fuel matters: the mines are long, so fetch every fuel stack you pass.
+
+### Levels 1 and 2
+- More fuel stacks in the long gaps between fuel tanks.
+
+## v0.2.0: Level 2, Android and the browser
+- Level 2: ice, clouds, a city and Mars, in 10 stages, with its own music (Fifth Rotor).
+- Android version with touch controls.
+- Play in a web browser.
+- Level 1 updates: hurry the scroll by holding right, clouds, an escort home.
+
+## v0.1.0: Level 1
+- The first level for 1 or 2 players, on Windows, macOS and Linux.

@@ -190,17 +190,29 @@ jobs:
         run: |
           git tag -f "${{ steps.tag.outputs.tag }}" "$GITHUB_SHA"
           git push -f origin "refs/tags/${{ steps.tag.outputs.tag }}"
+      # release notes: the download help, then this version's section of CHANGELOG.md
+      - name: Release notes
+        shell: bash
+        run: |
+          tag="${{ steps.tag.outputs.tag }}"
+          {
+            echo "Beta build of Twin Karumba: levels 1 to 3, for 1 or 2 players."
+            echo "Each download is a single program with everything built in."
+            echo "- Windows: unzip and run twin-karumba.exe (not signed yet: More info, Run anyway)."
+            echo "- macOS (Apple Silicon and Intel): unzip and open Twin Karumba (first time: right-click, Open)."
+            echo "- Linux (x86-64): unpack and run ./twin-karumba."
+            echo "- Android (8.0+, 64-bit): open twin-karumba-android.apk on the phone and allow installing it."
+            echo "- Or play in the browser: https://nelg.github.io/twin-karumba/play/"
+            echo
+            echo "See https://nelg.github.io/twin-karumba/ and the LICENSE (beta: not yet free to copy or change)."
+            echo
+            awk -v t="$tag" '/^## / { on = (index($0, "## " t) == 1) } on' CHANGELOG.md
+          } > notes.md
+          cat notes.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: Twin Karumba ${{ steps.tag.outputs.tag }} (beta)
-          body: |
-            Beta build of Twin Karumba: level 1, for 1 or 2 players.
-            Each download is a single program with everything built in.
-            - Windows: unzip and run twin-karumba.exe (not signed yet: More info, Run anyway).
-            - macOS (Apple Silicon and Intel): unzip and open Twin Karumba (first time: right-click, Open).
-            - Linux (x86-64): unpack and run ./twin-karumba.
-            - Android (8.0+, 64-bit): open twin-karumba-android.apk on the phone and allow installing it.
-            See https://nelg.github.io/twin-karumba/ and the LICENSE (beta: not yet free to copy or change).
+          body_path: notes.md
           files: dist/twin-karumba-*.*
