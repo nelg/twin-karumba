@@ -32,6 +32,12 @@
   isn't carried down: you fly it down yourself (forward + down dips the nose 45°).
 - Shot boulders crack and crumble.
 - Restarting at stage 2 no longer puts you on top of the drone pad.
+- More falling rocks in the mines, and a new briefing (all 6 canisters, the heli waits
+  at the outpost).
+- Android: on level 3 the BOMB button shows a U-turn arrow, since it turns the Midge round.
+
+### All levels
+- Drones steer round the land instead of flying into it.
 
 ### Levels 1 and 2
 - More fuel stacks in the long gaps between fuel tanks.
