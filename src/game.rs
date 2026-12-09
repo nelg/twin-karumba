@@ -2313,17 +2313,53 @@ impl Game {
                     }
                 }
                 Kind::Drone => {
+                    // clear of the rock at (x, y): the drone's body plus a little room above and below
+                    let clear = |x: f32, y: f32| !level.solid(x, y) && !level.solid(x, y - 12.0) && !level.solid(x, y + 12.0);
                     if e.state == 0 {
                         e.y -= cfg.drone_climb * dt;
-                        if (e.y - py).abs() < cfg.drone_tol || e.y < py || e.y < cy + HUD_H + 20.0 {
+                        // level off at the player's height, under the HUD, or before it hits a roof
+                        if (e.y - py).abs() < cfg.drone_tol || e.y < py || e.y < cy + HUD_H + 20.0 || level.solid(e.x, e.y - 18.0) {
                             e.state = 1;
                             e.vx = if dx < 0.0 { -cfg.drone_speed } else { cfg.drone_speed };
                             e.flip = dx > 0.0;
+                            e.vy = 0.0;
                         }
                     } else {
-                        e.x += e.vx * dt; // flies level, no more steering
+                        // looks ahead and steers round the land: up or down to the nearest
+                        // clear height, or turns back if the way is shut; otherwise it drifts
+                        // towards the player's height
+                        let dir = e.vx.signum();
+                        let look = e.x + dir * 70.0;
+                        let mut want = (py - e.y).clamp(-1.0, 1.0) * cfg.drone_climb * 0.35;
+                        if !clear(look, e.y) || !clear(e.x + dir * 30.0, e.y) {
+                            let mut found = None;
+                            for step in 1..=24 {
+                                let off = step as f32 * 8.0;
+                                if clear(look, e.y - off) && clear(e.x + dir * 30.0, e.y - off * 0.5) {
+                                    found = Some(-off);
+                                    break;
+                                }
+                                if clear(look, e.y + off) && clear(e.x + dir * 30.0, e.y + off * 0.5) {
+                                    found = Some(off);
+                                    break;
+                                }
+                            }
+                            match found {
+                                Some(off) => want = off.signum() * cfg.drone_climb,
+                                None => {
+                                    e.vx = -e.vx;
+                                    e.flip = !e.flip;
+                                    want = 0.0;
+                                }
+                            }
+                        } else if want > 0.0 && !clear(e.x, e.y + 20.0) || want < 0.0 && !clear(e.x, e.y - 20.0) {
+                            want = 0.0; // don't drift into the floor or roof
+                        }
+                        e.vy += (want - e.vy) * (dt * 6.0).min(1.0);
+                        e.x += e.vx * dt;
+                        e.y += e.vy * dt;
                     }
-                    if level.solid(e.x + e.vx.signum() * 14.0, e.y) && e.state == 1 {
+                    if level.solid(e.x, e.y) && e.state == 1 {
                         kills.push(k);
                     }
                 }

@@ -304,8 +304,9 @@ impl Touch {
             }
     }
 
-    /// The buttons over the game.
-    pub fn draw(&self, t: f32) {
+    /// The buttons over the game. `turn`: level 3's Midge, where the bomb button turns
+    /// the ship round, so it shows a U-turn arrow instead of BOMB.
+    pub fn draw(&self, t: f32, turn: bool) {
         if !self.enabled {
             return;
         }
@@ -313,7 +314,12 @@ impl Touch {
         for (b, label, down) in [(FIRE, "FIRE", self.fire_down), (BOMB, "BOMB", self.bomb_down)] {
             draw_circle(b.c.x, b.c.y, b.r, Color::new(0.6, 0.7, 1.0, if down { 0.28 } else { 0.10 }));
             draw_circle_lines(b.c.x, b.c.y, b.r, 2.0, ink(if down { 0.6 } else { 0.32 }));
-            draw_text_px_centered(label, b.c.x, b.c.y - 5.0, 2.0, ink(if down { 0.85 } else { 0.45 }), None);
+            let a = if down { 0.85 } else { 0.45 };
+            if turn && label == "BOMB" {
+                draw_u_turn(b.c, ink(a));
+            } else {
+                draw_text_px_centered(label, b.c.x, b.c.y - 5.0, 2.0, ink(a), None);
+            }
         }
         // auto-fire state under the FIRE label
         let (state, lit) = match self.mode {
@@ -333,6 +339,25 @@ impl Touch {
         draw_rectangle(p.x - 6.0, p.y - 7.0, 4.0, 14.0, ink(0.5));
         draw_rectangle(p.x + 2.0, p.y - 7.0, 4.0, 14.0, ink(0.5));
     }
+}
+
+/// A U-turn arrow centred on c: flying right along the top, round the bend and back
+/// to the left along the bottom, with the arrow head pointing left.
+fn draw_u_turn(c: Vec2, col: Color) {
+    let (w, r, th) = (19.0, 15.0, 5.0);
+    let (top, bot) = (c.y - r, c.y + r);
+    let (left, bend) = (c.x - w, c.x + w * 0.5);
+    draw_line(left + 4.0, top, bend, top, th, col);
+    // the bend: half a circle on the right
+    let n = 20;
+    for k in 0..n {
+        let a0 = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * k as f32 / n as f32;
+        let a1 = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (k + 1) as f32 / n as f32;
+        draw_line(bend + r * a0.cos(), c.y + r * a0.sin(), bend + r * a1.cos(), c.y + r * a1.sin(), th, col);
+    }
+    draw_line(bend, bot, left + 6.0, bot, th, col);
+    // arrow head
+    draw_triangle(vec2(left - 6.0, bot), vec2(left + 10.0, bot - 12.0), vec2(left + 10.0, bot + 12.0), col);
 }
 
 /// A big rectangular touch button (pause menu, number pad, name entry).

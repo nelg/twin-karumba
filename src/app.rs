@@ -897,7 +897,7 @@ async fn main() {
                 }
                 game.draw_message();
                 if !*paused && matches!(game.phase, Phase::Playing) {
-                    tc.draw(clock);
+                    tc.draw(clock, game.midge);
                 }
                 if *paused {
                     draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.0, 0.0, 0.05, 0.5));
