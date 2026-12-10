@@ -34,6 +34,7 @@
 - Restarting at stage 2 no longer puts you on top of the drone pad.
 - More falling rocks in the mines, and a new briefing (all 6 canisters, the heli waits
   at the outpost).
+- No falling rocks in the exit shaft, where you can't shoot them.
 - Android: on level 3 the BOMB button shows a U-turn arrow, since it turns the Midge round.
 
 ### All levels
