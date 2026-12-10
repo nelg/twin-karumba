@@ -305,7 +305,7 @@ fn autopilot(g: &Game, level: &Level) -> Input {
     let mut target = ((lo + hi) / 2.0).min(lo - 70.0).max(hi + 50.0);
     if level.tall {
         // tunnels: aim for the middle of the open span a little way ahead
-        let x = p.x + 60.0 * f;
+        let x = p.x + if f < 0.0 { 110.0 } else { 60.0 } * f;
         let guess = p.y + 60.0 * g.dive;
         let mut found = None;
         for k in 0..80 {
@@ -316,16 +316,26 @@ fn autopilot(g: &Game, level: &Level) -> Input {
             }
         }
         if let Some((a, b)) = found {
-            target = (a + b) / 2.0;
+            // the way out (right to left) only climbs, and the view waits for the ship
+            // before it does: keep up under the roof where the way up starts
+            // (not up into the roof over the ship's own tail, though)
+            let a = if f < 0.0 {
+                let (c, h) = p.hitbox(&g.cfg);
+                (0..=8).map(|k| level.ceil_at(c.x - h.x - 12.0 + (h.x + 12.0) * k as f32 / 4.0, c.y)).fold(a, f32::max)
+            } else {
+                a
+            };
+            target = if f < 0.0 && b - a > 150.0 { a + 60.0 } else { (a + b) / 2.0 };
         }
     }
     // dip down to the crane height over a pilot, cache or crane fuel tank just ahead
-    if let Some(s) = g.sites.iter().find(|s| !s.done && s.x > p.x - 20.0 && s.x < p.x + 160.0) {
+    let fetch = |s: &game::Site| !s.done && s.owner.map_or(true, |o| o == 0) && (s.x - p.x) * f > -20.0 && (s.x - p.x) * f < 160.0 && (!level.tall || (s.y - p.y).abs() < 200.0);
+    if let Some(s) = g.sites.iter().find(|s| fetch(s)) {
         target = s.y - 60.0;
     }
     // line up on the nearest flying enemy ahead (bullets fly straight ahead), if the way is clear
     let ahead = |e: &game::Enemy| !e.dead && (e.x - p.x) * f > 40.0 && (e.x - p.x).abs() < 560.0;
-    let crane_near = g.sites.iter().any(|s| !s.done && s.x > p.x - 20.0 && s.x < p.x + 160.0);
+    let crane_near = g.sites.iter().any(|s| fetch(s));
     if !crane_near && !level.tall {
         if let Some(e) = g.enemies.iter().filter(|e| ahead(e) && !e.kind.ground()).min_by(|a, b| (a.x - p.x).abs().total_cmp(&(b.x - p.x).abs())) {
             if e.y > hi + 40.0 && e.y < lo - 50.0 {

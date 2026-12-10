@@ -395,8 +395,12 @@ impl Level {
         y >= self.ground(x) || (y <= self.ceil(x) && self.ceil(x) > 0.0) || self.block(x, y)
     }
 
-    /// Tall maps: the open span around (x, y), with its roof and floor smoothed across
-    /// the tile corners like the one-screen levels (so 45 degree tunnels are smooth).
+    /// Tall maps: the open span around (x, y). Roofs and floors are first softened
+    /// (each column's edge averaged with the matching edges either side, so steps of a
+    /// tile every few columns become slopes and corners round off like natural rock,
+    /// by up to a tile),
+    /// then joined in straight lines between column centres (45 degree tunnels stay
+    /// straight). Hard (`█` / `=`) columns keep their exact edges.
     pub fn span_at(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         if x < 0.0 || x >= self.width {
             return if y < self.height() { Some((0.0, self.height())) } else { None };
@@ -407,15 +411,15 @@ impl Level {
         let j = if f >= 0.5 { (i + 1).min(n - 1) } else { i.saturating_sub(1) };
         let t = (f - 0.5).abs();
         for &(a, b) in &self.spans[i] {
-            // the matching span next door: the one that overlaps most
-            let m = self.spans[j].iter().filter(|s| s.0 < b && s.1 > a).max_by(|p, q| (p.1.min(b) - p.0.max(a)).total_cmp(&(q.1.min(b) - q.0.max(a))));
             let (mut top, mut bot) = (a, b);
-            if let Some(&(c, d)) = m {
+            if let Some((c, d)) = self.matching(j, a, b, y) {
                 if !self.hard[i] && !self.hard[j] {
+                    let (ta, ba) = self.softened(i, a, b, y);
+                    let (tc, bc) = self.softened(j, c, d, y);
                     if a > 0.0 && c > 0.0 {
-                        top = a + (c - a) * t;
+                        top = ta + (tc - ta) * t;
                     }
-                    bot = b + (d - b) * t;
+                    bot = ba + (bc - ba) * t;
                 }
             }
             if y >= top && y < bot {
@@ -423,6 +427,45 @@ impl Level {
             }
         }
         None
+    }
+
+    /// The span in column `col` that matches the span (a, b) next door: of those that
+    /// overlap it, the one nearest y (where a wall ends next door, a span both sides of
+    /// its tip overlaps; the biggest overlap would put a phantom roof over the far one).
+    fn matching(&self, col: usize, a: f32, b: f32, y: f32) -> Option<(f32, f32)> {
+        let dist = |s: &(f32, f32)| (s.0 - y).max(y - s.1).max(0.0);
+        let over = |s: &(f32, f32)| s.1.min(b) - s.0.max(a);
+        self.spans
+            .get(col)?
+            .iter()
+            .filter(|s| s.0 < b && s.1 > a)
+            .min_by(|p, q| dist(p).total_cmp(&dist(q)).then(over(q).total_cmp(&over(p))))
+            .copied()
+    }
+
+    /// Column `col`'s span (a, b) with its roof and floor averaged with the matching
+    /// spans either side (the roof only where both are roofs, not open sky).
+    fn softened(&self, col: usize, a: f32, b: f32, y: f32) -> (f32, f32) {
+        if self.hard[col] {
+            return (a, b);
+        }
+        let (mut ts, mut tn, mut bs, mut bn) = (a, 1.0, b, 1.0);
+        for k in [col.wrapping_sub(1), col + 1] {
+            if k >= self.spans.len() || self.hard[k] {
+                continue;
+            }
+            if let Some((c, d)) = self.matching(k, a, b, y) {
+                if a > 0.0 && c > 0.0 {
+                    ts += c;
+                    tn += 1.0;
+                }
+                bs += d;
+                bn += 1.0;
+            }
+        }
+        // (at most a tile either way: cliffs and ledges only get their corners rounded)
+        let (top, bot) = ((ts / tn).clamp(a - TILE, a + TILE), (bs / bn).clamp(b - TILE, b + TILE));
+        if bot - top < TILE { (a, b) } else { (top, bot) }
     }
 
     /// Height of the whole map in world px.

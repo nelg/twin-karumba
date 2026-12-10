@@ -36,9 +36,18 @@
   at the outpost).
 - No falling rocks in the exit shaft, where you can't shoot them.
 - Android: on level 3 the BOMB button shows a U-turn arrow, since it turns the Midge round.
+- Forward + up or forward + down flies the Midge at a steady 45°, the angle of the
+  tunnels, at the scroll's speed (the ship slows to match; the scroll doesn't speed up).
+- On the way out the view doesn't start up a climb until your ship does.
+- The exit shaft's lasers are gone; boulders roll down it at you instead (shoot them).
+- The entrance and exit tunnels are rough rock now instead of stair steps, the vault
+  is wider where you turn round, and the way up out of it has a wider mouth.
+- Fixed an invisible bit of roof next to rock tips that end in a tunnel.
 
 ### All levels
 - Drones steer round the land instead of flying into it.
+- No shield for 45 to 60 seconds? A shield is dropped on the ground ahead for you to
+  pick up (one each in a 2-player game).
 
 ### Levels 1 and 2
 - More fuel stacks in the long gaps between fuel tanks.

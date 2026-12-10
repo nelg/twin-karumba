@@ -30,6 +30,8 @@ const WALK_REACH: f32 = 110.0;
 const WALK_SPEED: f32 = 70.0;
 /// How long the Midge takes to turn round (s).
 const TURN_S: f32 = 0.8;
+/// seconds without a shield before one is dropped on the ground (random in this range)
+const SHIELD_DROP_S: (f32, f32) = (45.0, 60.0);
 const HITBOX_CENTRE: Vec2 = vec2(14.0, -3.0);
 const LIVES_DIGIT: Vec2 = vec2(32.5, -10.5); // px-meta kx2.lives_digit
 
@@ -60,6 +62,7 @@ pub enum HoistKind {
     Cache,
     Fuel, // barrel stack (fuel depot option C): lifted with the crane
     Gallium, // level 3's goal: a gallium canister
+    Shield, // a shield dropped for a player who has none (every 45-60 s)
 }
 
 pub struct Site {
@@ -71,6 +74,8 @@ pub struct Site {
     pub var: usize, // art variant (pilot A/B)
     /// only there in a 2-player game (extra pilots and fuel for the second ship)
     pub two_only: bool,
+    /// only this player can pick it up (the dropped shields)
+    pub owner: Option<usize>,
 }
 
 pub struct Player {
@@ -127,6 +132,9 @@ pub struct Player {
     pub turn_to: f32,
     /// how long the ship has hovered in crane range (auto crane)
     pub crane_dwell: f32,
+    /// seconds until a shield is dropped on the ground for this player (counts down
+    /// only while the ship has no shield)
+    pub shield_wait: f32,
     pub anim: f32,
 }
 
@@ -174,6 +182,7 @@ impl Player {
             turn_t: 0.0,
             turn_to: 1.0,
             crane_dwell: 0.0,
+            shield_wait: gen_range(SHIELD_DROP_S.0, SHIELD_DROP_S.1),
             anim: 0.0,
         }
     }
@@ -681,6 +690,7 @@ impl Game {
                 lift: 0.0,
                 var: t.col % 2,
                 two_only: t.ch == 'p' || t.ch == 'f',
+                owner: None,
             })
             .collect();
         // Fuel depots: B (gas globe) on airstrip metal, otherwise A (shoot it); every third
@@ -688,7 +698,7 @@ impl Game {
         let fuel_kinds = fuel_variants(level);
         for (i, t) in level.things.iter().enumerate() {
             if fuel_kinds[i] == Some(2) {
-                sites.push(Site { kind: HoistKind::Fuel, x: t.x(), y: level.ground_at(t.x(), t.y()), done: false, lift: 0.0, var: 0, two_only: false });
+                sites.push(Site { kind: HoistKind::Fuel, x: t.x(), y: level.ground_at(t.x(), t.y()), done: false, lift: 0.0, var: 0, two_only: false, owner: None });
             }
         }
         sites.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -1010,7 +1020,24 @@ impl Game {
         let (pos, dir) = Self::cam_at(level, self.path_s, self.cfg.path_ease_s);
         self.cam_off *= 1.0 - (dt * 2.5).min(1.0);
         self.cam_x = pos.x + self.cam_off.x;
-        self.cam_y = pos.y + self.cam_off.y;
+        let ships: Vec<f32> = self.players.iter().filter(|p| p.joined && p.alive && !p.out && !p.falling).map(|p| p.y).collect();
+        if dir.x < 0.0 && !ships.is_empty() {
+            // the way out (right to left, climbing): the view doesn't start up a leg until
+            // the ships do. It follows them up or down, kept within where the path is
+            // from 3 s back to 5 s ahead, so a ship that stays low is pushed up in the end.
+            let v = level.scroll * TILE;
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for k in 0..=16 {
+                let y = Self::path_at(level, self.path_s - 3.0 * v + 8.0 * v * k as f32 / 16.0).0.y;
+                lo = lo.min(y);
+                hi = hi.max(y);
+            }
+            let c = ships.iter().sum::<f32>() / ships.len() as f32;
+            let ty = (c - SCREEN_H * 0.5).clamp(lo, hi);
+            self.cam_y += (ty - self.cam_y) * (dt * 2.0).min(1.0);
+        } else {
+            self.cam_y = pos.y + self.cam_off.y;
+        }
         self.facing = if dir.x < 0.0 { -1.0 } else { 1.0 };
         self.dive = dir.y;
         vec2(self.cam_x, self.cam_y) - old
@@ -1042,10 +1069,19 @@ impl Game {
                 self.hold_done[k] = (c as f32 * TILE) < self.cam_x + SCREEN_W * 0.5 || self.path_s > 0.0 && self.facing < 0.0;
             }
         }
-        // fuel stacks are always back after a restart
-        for site in self.sites.iter_mut().filter(|s| s.kind == HoistKind::Fuel) {
-            site.done = false;
-            site.lift = 0.0;
+        // fuel stacks are always back after a restart; dropped shields are gone
+        for site in self.sites.iter_mut() {
+            match site.kind {
+                HoistKind::Fuel => {
+                    site.done = false;
+                    site.lift = 0.0;
+                }
+                HoistKind::Shield => site.done = true,
+                _ => {}
+            }
+        }
+        for p in self.players.iter_mut() {
+            p.shield_wait = gen_range(SHIELD_DROP_S.0, SHIELD_DROP_S.1);
         }
         self.enemies.clear();
         self.swarms.clear();
@@ -1273,7 +1309,7 @@ impl Game {
         let fwd_x = self.cam_x + SCREEN_W * self.cfg.forward_limit - 8.0;
         let fwd_x_rev = self.cam_x + SCREEN_W * (1.0 - self.cfg.forward_limit) + 8.0;
         let hurry = !self.held
-            && self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && !p.falling && push(p, i) * fc > 0.3 && if fc > 0.0 { p.x >= fwd_x } else { p.x <= fwd_x_rev });
+            && self.players.iter().zip(inputs.iter()).any(|(p, i)| p.alive && !p.falling && push(p, i) * fc > 0.3 && !(self.midge && i.mouse.is_none() && i.my.abs() > 0.3) && if fc > 0.0 { p.x >= fwd_x } else { p.x <= fwd_x_rev });
         let slow = if self.midge { self.cfg.midge_slow_back } else { self.cfg.scroll_slow_back };
         let target = if any_back { slow } else if hurry { self.cfg.scroll_hurry } else { 1.0 };
         let rate = (1.0 - slow) / self.cfg.scroll_recover_s.max(0.01);
@@ -1357,6 +1393,7 @@ impl Game {
                 p.walker = None;
             }
         }
+        self.shield_drops(level, dt);
 
         self.spawn(level);
         self.hidden = [self.in_cloud(0), self.in_cloud(1)];
@@ -1473,6 +1510,17 @@ impl Game {
         }
         // which way the stick is pushed, before braking takes the push back away (proton aim)
         let aim_push = mx * p.face;
+        // the Midge, forward + up/down on keys or a pad: a steady 45 degree climb or dive
+        // (the angle of the tunnels) at the scroll's speed; the ship slows to match the
+        // scroll rather than the scroll speeding up (not in the mazes or at a hold, where
+        // nothing scrolls and the ship flies freely)
+        let diag = midge && !held && !parked && !turning && inp.mouse.is_none() && mx * p.face > 0.3 && my.abs() > 0.3;
+        if diag {
+            let v = (scroll_d.length() / dt.max(1e-4)).max(level.scroll * TILE * 0.35);
+            mx = 0.0;
+            p.y += my.signum() * v * dt;
+            my = 0.0;
+        }
         if parked {
             mx = 0.0;
             my = 0.0;
@@ -1508,6 +1556,9 @@ impl Game {
         // visual tilt eases in and out (nose down is positive, whichever way we face)
         let fwd_in = mx * p.face;
         let mut target = fwd_in.clamp(-1.0, 1.0) * cfg.tilt_deg;
+        if diag {
+            target = if inp.my > 0.0 { 45.0 } else { -45.0 };
+        }
         // 45 degree dives: forward + down tips the nose down (the Midge a little less)
         if dive > 0.3 && fwd_in > 0.3 && my > 0.3 {
             target = if midge { cfg.midge_dive_deg } else { 60.0 };
@@ -1539,7 +1590,7 @@ impl Game {
         if self.real_fuel && i == 0 && (self.time * 2.0) as i32 != ((self.time - dt) * 2.0) as i32 {
             let (cx, cy, sec, gal) = (self.cam_x, self.cam_y, self.checkpoint, self.gallium);
             let p = &self.players[0];
-            println!("FUEL t={:.1} fuel={:.3} sec={} gallium={} cam={:.0},{:.0} x={:.0} hoist={} face={} turn={:.2} kills={}/{} score={}", self.time, p.fuel, sec + 1, gal, cx, cy, p.x, p.hoist.is_some(), p.face, p.turn_t, self.kills, self.seen, p.score);
+            println!("FUEL t={:.1} fuel={:.3} sec={} gallium={} cam={:.0},{:.0} x={:.0},{:.0} hoist={} face={} turn={:.2} kills={}/{} score={} shield={:.2} wait={:.1}", self.time, p.fuel, sec + 1, gal, cx, cy, p.x, p.y, p.hoist.is_some(), p.face, p.turn_t, self.kills, self.seen, p.score, p.shield, p.shield_wait);
         }
         let p = &mut self.players[i];
 
@@ -1767,6 +1818,7 @@ impl Game {
                 let ground = level.ground_at(p.x, p.y);
                 let near = self.sites.iter().position(|site| {
                     (!site.two_only || two)
+                        && site.owner.map_or(true, |o| o == i)
                         && !site.done
                         && if midge {
                             // low over flat ground near the load: set down and fetch it
@@ -1816,6 +1868,67 @@ impl Game {
                 self.gallium += 1;
                 self.message = Some((format!("GALLIUM {}  OF {}", self.gallium, level.goal_gallium), 2.0));
                 self.sfx_queue.push(("extra-life", 0.7));
+            }
+            HoistKind::Shield => {
+                p.shield = 1.0;
+                p.shield_wait = gen_range(SHIELD_DROP_S.0, SHIELD_DROP_S.1);
+                self.message = Some(("SHIELD UP".into(), 2.0));
+                self.sfx_queue.push(("shield-on", 0.8));
+            }
+        }
+    }
+
+    /// A player with no shield gets one dropped on flat ground ahead every 45-60 s
+    /// (one each in a 2-player game). It goes away if it is left behind.
+    fn shield_drops(&mut self, level: &Level, dt: f32) {
+        let (cx, cy, face) = (self.cam_x, self.cam_y, self.facing);
+        // dropped shields that scrolled out of sight are gone; the wait starts again
+        for s in self.sites.iter_mut().filter(|s| s.kind == HoistKind::Shield && !s.done && s.lift == 0.0) {
+            let behind = if face > 0.0 { s.x < cx - 60.0 } else { s.x > cx + SCREEN_W + 60.0 };
+            if behind || s.y < cy - SCREEN_H || s.y > cy + 2.0 * SCREEN_H {
+                s.done = true;
+            }
+        }
+        for i in 0..2 {
+            let p = &self.players[i];
+            let waiting = self.sites.iter().any(|s| s.kind == HoistKind::Shield && !s.done && s.owner == Some(i));
+            if !p.joined || p.out || !p.alive || p.shield > 0.01 || p.landed || waiting {
+                continue;
+            }
+            let (px, py) = (p.x, p.y);
+            let p = &mut self.players[i];
+            p.shield_wait -= dt;
+            if p.shield_wait > 0.0 {
+                continue;
+            }
+            // flat, open ground on screen ahead of the ship
+            let mut spot = None;
+            for k in 0..40 {
+                let x = px + face * (220.0 + k as f32 * 14.0) + if i == 1 { face * 40.0 } else { 0.0 };
+                if x < cx + 30.0 || x > cx + SCREEN_W - 30.0 {
+                    continue;
+                }
+                if level.solid(x, py) {
+                    continue;
+                }
+                let g = level.ground_at(x, py);
+                if g < cy + 60.0 || g > cy + SCREEN_H - 20.0 || g >= level.height() - 1.0 {
+                    continue;
+                }
+                let flat = [-16.0, -8.0, 8.0, 16.0].iter().all(|d| (level.ground_at(x + d, g - 12.0) - g).abs() < 3.0);
+                let room = !level.solid(x, g - 30.0) && !level.solid(x, g - 4.0);
+                if flat && room {
+                    spot = Some((x, g));
+                    break;
+                }
+            }
+            match spot {
+                Some((x, y)) => {
+                    p.shield_wait = gen_range(SHIELD_DROP_S.0, SHIELD_DROP_S.1);
+                    self.sites.push(Site { kind: HoistKind::Shield, x, y, done: false, lift: 0.0, var: 0, two_only: false, owner: Some(i) });
+                    self.sfx_queue.push(("pickup", 0.5));
+                }
+                None => p.shield_wait = 1.0, // no ground in view: look again soon
             }
         }
     }
@@ -3898,10 +4011,12 @@ impl Game {
                 HoistKind::Cache => &ex.cache,
                 HoistKind::Fuel => &ex.fuel[2],
                 HoistKind::Gallium => &sp.gallium,
+                HoistKind::Shield => &sp.pickups[s.owner.unwrap_or(0)],
             };
             let f = match s.kind {
                 HoistKind::Pilot => ((t * 3.0) as usize) % 2,
                 HoistKind::Gallium => ((t * 6.0) as usize) % 4,
+                HoistKind::Shield => ((t * 8.0) as usize) % 4,
                 _ => 0,
             };
             let h = sheet.size(1.0).y;
@@ -3909,7 +4024,7 @@ impl Game {
             // crane hint when a ship is in range
             if s.lift == 0.0 {
                 for p in &self.players {
-                    if p.alive && p.hoist.is_none() {
+                    if p.alive && p.hoist.is_none() && s.owner.map_or(true, |o| o == p.id) {
                         let belly = p.local(BELLY, self.cfg.scale);
                         let in_range = if self.midge {
                             (p.x - s.x).abs() < WALK_REACH && belly.y < s.y && s.y - belly.y < 120.0
@@ -4026,6 +4141,7 @@ impl Game {
                     HoistKind::Cache => &ex.cache,
                     HoistKind::Fuel => &ex.fuel[2],
                     HoistKind::Gallium => &sp.gallium,
+                    HoistKind::Shield => &sp.pickups[p.id],
                 };
                 let sc = 0.55;
                 let h = sheet.size(sc).y;
