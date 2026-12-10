@@ -50,6 +50,9 @@
 - Drones steer round the land instead of flying into it.
 - No shield for 45 to 60 seconds? A supply crate with your shield emblem is dropped
   on flat ground ahead for you to pick up (one each in a 2-player game).
+- Smarter drops from shot enemies (as often as before): no fuel when you're over 80%
+  full or there's fuel to pick up on screen, and no laser if you already have one.
+  You get a shield boost instead, if your shield isn't full.
 
 ### Levels 1 and 2
 - More fuel stacks in the long gaps between fuel tanks.

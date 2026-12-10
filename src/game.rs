@@ -3408,15 +3408,30 @@ impl Game {
             if !swarmer && gen_range(0.0, 1.0) < self.cfg.drop_chance {
                 let pl = &self.players[p];
                 let r = gen_range(0.0, 1.0);
+                // no fuel over 80% full or with fuel to pick up on screen, no laser if the
+                // ship has one (or is the Midge): a shield boost instead, if it isn't full
+                let (cx, cy) = (self.cam_x, self.cam_y);
+                let on_screen = |fx: f32, fy: f32| fx > cx - 20.0 && fx < cx + SCREEN_W + 20.0 && fy > cy - 20.0 && fy < cy + SCREEN_H + 20.0;
+                let fuel_near = self.sites.iter().any(|s| s.kind == HoistKind::Fuel && self.site_active(s) && on_screen(s.x, s.y))
+                    || self.enemies.iter().any(|e| !e.dead && e.kind == Kind::Fuel && on_screen(e.x, e.y))
+                    || self.pickups.iter().any(|q| !q.dead && q.owner == p && q.kind == PickKind::Fuel);
+                let want_fuel = pl.fuel <= 0.8 && !fuel_near;
+                let want_laser = !pl.laser && !self.midge;
                 let pk = if pl.shield < 0.34 && r < 0.4 {
-                    PickKind::Shield
-                } else if (!pl.laser || (self.level_no >= 2 && !pl.laser_green)) && r > 0.8 {
-                    PickKind::Laser
+                    Some(PickKind::Shield)
+                } else if want_laser && r > 0.8 {
+                    Some(PickKind::Laser)
+                } else if want_fuel {
+                    Some(PickKind::Fuel)
+                } else if pl.shield < 0.999 {
+                    Some(PickKind::Shield)
                 } else {
-                    PickKind::Fuel
+                    None
                 };
                 let py = if kind.ground() { y - 30.0 } else { y };
-                self.pickups.push(Pickup { owner: p, kind: pk, x, y: py, t: 0.0, dead: false });
+                if let Some(pk) = pk {
+                    self.pickups.push(Pickup { owner: p, kind: pk, x, y: py, t: 0.0, dead: false });
+                }
             }
         }
     }
@@ -3882,6 +3897,7 @@ impl Game {
                         }
                         PickKind::Laser => {
                             p.laser = true;
+                            p.laser_green |= self.level_no >= 2; // level 2's laser is the green one
                             "plasma-up"
                         }
                     };
