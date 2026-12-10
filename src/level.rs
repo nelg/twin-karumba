@@ -98,6 +98,8 @@ pub struct Level {
     pub hold_cols: Vec<usize>,
     /// extra section starts that can't go in the marker lane (return legs): (col, row)
     pub stages_back: Vec<(usize, usize)>,
+    /// `boulder_sizes: col=size ...`: boulders bigger than usual (by their column)
+    pub boulder_sizes: Vec<(usize, f32)>,
     /// columns/rows that use another palette: (c0, c1, r0, r1, palette)
     pub zones: Vec<(usize, usize, usize, usize, usize)>,
     /// maze sections (c0, c1, r0, r1 in tiles): the scroll stops and the camera follows
@@ -138,6 +140,7 @@ impl Level {
         let mut radio_text: Vec<(String, [String; 3])> = Vec::new();
         let (mut camera_path, mut stages_back, mut zones) = (Vec::new(), Vec::new(), Vec::new());
         let mut mazes: Vec<(usize, usize, usize, usize)> = Vec::new();
+        let mut boulder_sizes: Vec<(usize, f32)> = Vec::new();
         let (mut goal_gallium, mut ship_midge, mut music, mut briefing) = (0, false, String::new(), None);
         for line in head.lines() {
             if let Some((k, v)) = line.split_once(':') {
@@ -147,6 +150,10 @@ impl Level {
                     "camera_path" => camera_path = pairs(v).iter().map(|&(c, r)| vec2(c as f32 * TILE, r as f32 * TILE)).collect(),
                     "stages_back" => {
                         stages_back = v.split_whitespace().filter_map(|t| t.split_once('@')).flat_map(|(_, cr)| pairs(cr)).collect();
+                    }
+                    "boulder_sizes" => {
+                        // col=size ...: the boulder (E) in that column is drawn and hits that much bigger
+                        boulder_sizes = v.split_whitespace().filter_map(|t| t.split_once('=')).filter_map(|(c, z)| Some((c.parse().ok()?, z.parse().ok()?))).collect();
                     }
                     "mazes" => {
                         // c0-c1,r0-r1 c0-c1,r0-r1 ...
@@ -312,6 +319,7 @@ impl Level {
             camera_path,
             hold_cols,
             stages_back,
+            boulder_sizes,
             zones,
             mazes,
             goal_gallium,

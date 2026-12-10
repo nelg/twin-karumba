@@ -434,6 +434,8 @@ pub struct Enemy {
     pub dist: f32,
     pub var: usize, // art variant (see assets::Extras)
     pub hits: i32,  // bullet hits taken so far (armoured ground targets need cfg.armour_hits)
+    /// size multiplier (level 3's boulders come in sizes; 1 for everything else)
+    pub size: f32,
 }
 
 impl Enemy {
@@ -471,6 +473,7 @@ impl Enemy {
             dist: 0.0,
             var: 0,
             hits: 0,
+            size: 1.0,
         }
     }
     /// Armoured targets take `cfg.armour_hits` bullets; everything else dies to one.
@@ -484,6 +487,7 @@ impl Enemy {
     }
     fn contains(&self, p: Vec2, pad: f32) -> bool {
         let (mut hw, mut hh) = self.kind.half();
+        (hw, hh) = (hw * self.size, hh * self.size);
         if self.kind == Kind::Fighter && self.var == 2 {
             (hw, hh) = (hw * 1.3, hh * 1.3); // level 2's bigger fighter
         }
@@ -1915,9 +1919,11 @@ impl Game {
                 if g < cy + 60.0 || g > cy + SCREEN_H - 20.0 || g >= level.height() - 1.0 {
                     continue;
                 }
-                let flat = [-16.0, -8.0, 8.0, 16.0].iter().all(|d| (level.ground_at(x + d, g - 12.0) - g).abs() < 3.0);
+                // a good wide flat patch (not the lip of a slope), clear of other loads
+                let flat = (-6..=6).all(|k| (level.ground_at(x + k as f32 * 8.0, g - 12.0) - g).abs() < 2.5);
+                let clear = !self.sites.iter().any(|s| !s.done && (s.x - x).abs() < 80.0);
                 let room = !level.solid(x, g - 30.0) && !level.solid(x, g - 4.0);
-                if flat && room {
+                if flat && room && clear {
                     spot = Some((x, g));
                     break;
                 }
@@ -2009,7 +2015,11 @@ impl Game {
                     Some(e)
                 }
                 'E' => {
-                    let mut e = Enemy::new(id, Kind::Boulder, x, level.ground_at(x, y) - 21.0);
+                    // boulders come in sizes (header boulder_sizes); the exit shaft's big
+                    // ones fill the tunnel, so they have to be shot
+                    let size = level.boulder_sizes.iter().find(|b| b.0 == t.col).map_or(1.0, |b| b.1);
+                    let mut e = Enemy::new(id, Kind::Boulder, x, level.ground_at(x, y) - 21.0 * size);
+                    e.size = size;
                     e.oy = e.y;
                     Some(e)
                 }
@@ -3368,7 +3378,8 @@ impl Game {
             return;
         } else if kind == Kind::Boulder {
             // no fireball: it cracks and crumbles into rubble
-            self.fx.anim(AnimKind::BoulderBreak, x, y, 0.0, 0.08, 1.0);
+            let size = self.enemies[k].size;
+            self.fx.anim(AnimKind::BoulderBreak, x, y, 0.0, 0.08, size);
             self.fx.sparks(x, y, 14, 140.0, Color::new(0.75, 0.55, 0.4, 1.0));
             self.sfx_queue.push(("explode-small", 0.6));
         } else {
@@ -3465,14 +3476,16 @@ impl Game {
                             // roll downhill
                             let l = level.ground_at(e.x - 30.0, e.y - 10.0);
                             let r = level.ground_at(e.x + 30.0, e.y - 10.0);
-                            e.vx = if r > l { 130.0 } else { -130.0 };
+                            let v = 130.0 - (e.size - 1.0) * 20.0; // the big ones are a bit slower
+                            e.vx = if r > l { v } else { -v };
                             e.state = 1;
                         }
                     } else {
                         e.x += e.vx * dt;
-                        e.ang += e.vx * dt / 21.0;
-                        e.y = level.ground_at(e.x, e.y - 12.0) - 21.0;
-                        if level.solid(e.x + e.vx.signum() * 23.0, e.y - 4.0) || e.x < cam - 60.0 || e.x > cam + SCREEN_W + 60.0 {
+                        let r = 21.0 * e.size;
+                        e.ang += e.vx * dt / r;
+                        e.y = level.ground_at(e.x, e.y + r - 33.0) - r;
+                        if level.solid(e.x + e.vx.signum() * (r + 2.0), e.y + r - 25.0) || e.x < cam - 60.0 || e.x > cam + SCREEN_W + 60.0 {
                             gone.push(k);
                         }
                     }
@@ -3670,7 +3683,14 @@ impl Game {
                     break;
                 }
                 if let Some(k) = self.enemies.iter().position(|e| !e.dead && e.kind != Kind::Gate && e.contains(q, 2.0)) {
-                    let need = if self.enemies[k].armoured() { self.cfg.armour_hits } else { 1 };
+                    let need = if self.enemies[k].kind == Kind::Boulder {
+                        // bigger boulders take more bolts: 2, 3 or 4
+                        (self.cfg.armour_hits as f32 + (self.enemies[k].size - 1.0) * 1.1).round() as i32
+                    } else if self.enemies[k].armoured() {
+                        self.cfg.armour_hits
+                    } else {
+                        1
+                    };
                     if self.enemies[k].kind == Kind::Crusher {
                         self.fx.sparks(q.x, q.y, 4, 110.0, Color::new(0.8, 0.85, 1.0, 1.0));
                     } else if self.enemies[k].kind == Kind::Bank {
@@ -4011,12 +4031,12 @@ impl Game {
                 HoistKind::Cache => &ex.cache,
                 HoistKind::Fuel => &ex.fuel[2],
                 HoistKind::Gallium => &sp.gallium,
-                HoistKind::Shield => &sp.pickups[s.owner.unwrap_or(0)],
+                HoistKind::Shield => &sp.shield_crate[s.owner.unwrap_or(0)],
             };
             let f = match s.kind {
                 HoistKind::Pilot => ((t * 3.0) as usize) % 2,
                 HoistKind::Gallium => ((t * 6.0) as usize) % 4,
-                HoistKind::Shield => ((t * 8.0) as usize) % 4,
+                HoistKind::Shield => ((t * 6.0) as usize) % 4,
                 _ => 0,
             };
             let h = sheet.size(1.0).y;
@@ -4141,7 +4161,7 @@ impl Game {
                     HoistKind::Cache => &ex.cache,
                     HoistKind::Fuel => &ex.fuel[2],
                     HoistKind::Gallium => &sp.gallium,
-                    HoistKind::Shield => &sp.pickups[p.id],
+                    HoistKind::Shield => &sp.shield_crate[p.id],
                 };
                 let sc = 0.55;
                 let h = sheet.size(sc).y;
@@ -4536,7 +4556,7 @@ impl Game {
                     sp.spider.draw(0, ((e.t * 12.0) as usize) % 6, e.x, e.y - 4.0, 1.0, 0.0, e.flip, w);
                 }
             }
-            Kind::Boulder => sp.boulder.draw(0, ((-e.ang / (PI / 4.0)).rem_euclid(8.0)) as usize % 8, e.x, e.y, 1.0, 0.0, false, w),
+            Kind::Boulder => sp.boulder.draw(0, ((-e.ang / (PI / 4.0)).rem_euclid(8.0)) as usize % 8, e.x, e.y, e.size, 0.0, false, w),
             Kind::Gate => {
                 let (roof, floor) = (e.oy, e.dist);
                 let em = &sp.gate_emitter;

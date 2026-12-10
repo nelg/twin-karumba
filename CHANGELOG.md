@@ -39,15 +39,17 @@
 - Forward + up or forward + down flies the Midge at a steady 45°, the angle of the
   tunnels, at the scroll's speed (the ship slows to match; the scroll doesn't speed up).
 - On the way out the view doesn't start up a climb until your ship does.
-- The exit shaft's lasers are gone; boulders roll down it at you instead (shoot them).
+- The exit shaft's lasers are gone; boulders of different sizes roll down it at you
+  instead. The big ones fill the shaft, so you have to shoot them (bigger ones take
+  more bolts). The shaft's fuel stacks sit in flat alcoves.
 - The entrance and exit tunnels are rough rock now instead of stair steps, the vault
   is wider where you turn round, and the way up out of it has a wider mouth.
 - Fixed an invisible bit of roof next to rock tips that end in a tunnel.
 
 ### All levels
 - Drones steer round the land instead of flying into it.
-- No shield for 45 to 60 seconds? A shield is dropped on the ground ahead for you to
-  pick up (one each in a 2-player game).
+- No shield for 45 to 60 seconds? A supply crate with your shield emblem is dropped
+  on flat ground ahead for you to pick up (one each in a 2-player game).
 
 ### Levels 1 and 2
 - More fuel stacks in the long gaps between fuel tanks.

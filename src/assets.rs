@@ -132,6 +132,8 @@ pub struct Sprites {
     pub laser: [Sheet; 2],
     pub laser_head: [Sheet; 2],
     pub pickups: [Sheet; 2],
+    /// the shield dropped on the ground: a supply crate with the player's shield emblem
+    pub shield_crate: [Sheet; 2],
     pub hull_digits: Texture2D,
     pub muzzle: Sheet,
     pub explosion: Sheet,
@@ -260,6 +262,7 @@ impl Sprites {
             laser: [s("laser-p1-sheet", 80.0, 20.0), s("laser-p2-sheet", 80.0, 20.0)],
             laser_head: [s("laser-head-p1-sheet", 30.0, 30.0), s("laser-head-p2-sheet", 30.0, 30.0)],
             pickups: [s("pickups-p1-sheet", 40.0, 40.0), s("pickups-p2-sheet", 40.0, 40.0)],
+            shield_crate: [s("shield-crate-p1-sheet", 44.0, 36.0), s("shield-crate-p2-sheet", 44.0, 36.0)],
             hull_digits: texture("sprites/hull-digits.png"),
             muzzle: s("muzzle-sheet", 30.0, 30.0),
             explosion: s("explosion-sheet", 110.0, 110.0),
