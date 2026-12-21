@@ -436,6 +436,8 @@ pub struct Enemy {
     pub hits: i32,  // bullet hits taken so far (armoured ground targets need cfg.armour_hits)
     /// size multiplier (level 3's boulders come in sizes; 1 for everything else)
     pub size: f32,
+    /// swarm flyers: how far their pattern is bent up or down to keep clear of the land
+    pub lift: f32,
 }
 
 impl Enemy {
@@ -474,6 +476,7 @@ impl Enemy {
             var: 0,
             hits: 0,
             size: 1.0,
+            lift: 0.0,
         }
     }
     /// Armoured targets take `cfg.armour_hits` bullets; everything else dies to one.
@@ -2603,10 +2606,31 @@ impl Game {
                         e.ang += diff.clamp(-step, step);
                     }
                     let sp = cfg.fighter_speed * if e.state == 1 { 1.3 } else { 1.0 };
-                    e.x += e.ang.cos() * sp * dt;
-                    e.y += e.ang.sin() * sp * dt;
+                    // look ahead along the heading: turn hard away from land in the way
+                    // (up over a hill, down under a cave roof)
+                    let probe = |d: f32, a: f32| level.solid(e.x + a.cos() * d, e.y + a.sin() * d);
+                    if probe(70.0, e.ang) || probe(40.0, e.ang) {
+                        let hard = 6.0 * dt;
+                        let lr = if e.ang.cos() < 0.0 { -1.0 } else { 1.0 }; // flying left: up = turn +
+                        let up = e.ang - lr * 0.7;
+                        let down = e.ang + lr * 0.7;
+                        if !probe(70.0, up) && (up.sin() < 0.0 || probe(70.0, down)) {
+                            e.ang -= lr * hard;
+                        } else if !probe(70.0, down) {
+                            e.ang += lr * hard;
+                        } else {
+                            e.ang -= lr * hard;
+                        }
+                    }
+                    let nx = e.x + e.ang.cos() * sp * dt;
+                    let ny = e.y + e.ang.sin() * sp * dt;
+                    // never into the land: slide along it instead
+                    let (top, bot) = open_band(level, nx, e.y, 12.0, cam_y);
+                    let hh = Kind::Fighter.half().1 + 3.0;
+                    e.x = nx;
+                    e.y = if bot - top > 2.0 * hh + 4.0 { ny.clamp(top + hh, bot - hh) } else { ny };
                     if level.solid(e.x, e.y) {
-                        kills.push(k);
+                        kills.push(k); // flew into a wall it couldn't get round
                     }
                 }
                 Kind::Chopper => {
@@ -2778,13 +2802,17 @@ impl Game {
                 }
             }
         }
-        // the new whirler kinds fly their swarm's pattern (screen space, set each frame)
+        // the new whirler kinds fly their swarm's pattern (screen space, set each frame),
+        // bent round the land
         for e in self.enemies.iter_mut().filter(|e| matches!(e.kind, Kind::Blade | Kind::Cone | Kind::Panel) && !e.dead) {
             let s = &self.swarms[e.group];
             match swarm_pos(s, e.member) {
                 Some(p) => {
+                    let (from_x, from_y) = (e.x, e.y);
                     e.x = cam + p.x;
-                    e.y = p.y.clamp(HUD_H + 14.0, SCREEN_H - 14.0);
+                    let want = p.y.clamp(HUD_H + 14.0, SCREEN_H - 14.0);
+                    let was_waiting = from_x >= cam + SCREEN_W + 150.0;
+                    e.y = steer_clear(level, e, from_x, if was_waiting { want } else { from_y }, want, cam_y, dt);
                     let gone = match e.kind {
                         Kind::Blade => s.ut > 8.5,
                         _ => s.ut > 2.0 && p.x < -50.0,
@@ -2798,17 +2826,21 @@ impl Game {
                 }
             }
         }
-        // whirlers follow their swarm
+        // whirlers follow their swarm, bent round the land
         for e in self.enemies.iter_mut().filter(|e| e.kind == Kind::Whirler && !e.dead) {
             let s = &self.swarms[e.group];
-            if !s.unfurled {
+            let (from_x, from_y) = (e.x, e.y);
+            let want = if !s.unfurled {
                 e.x = s.cx + e.ox;
-                e.y = s.cy + e.oy;
+                s.cy + e.oy
             } else {
                 let a = e.member as f32 * cfg.wh_phase_step + cfg.wh_omega * s.ut;
                 let r = cfg.wh_r0 + cfg.wh_growth * s.ut + e.member as f32 * 6.0;
                 e.x = s.cx + a.cos() * r;
-                e.y = s.cy + a.sin() * r * 0.8;
+                s.cy + a.sin() * r * 0.8
+            };
+            e.y = steer_clear(level, e, from_x, from_y, want, cam_y, dt);
+            if s.unfurled {
                 if s.ut > 10.0 {
                     e.dead = true;
                 }
@@ -4796,6 +4828,51 @@ fn ease(u: f32) -> f32 {
 /// Where member k of a new-kind swarm is, in SCREEN px (add cam_x for the world),
 /// or None while it is still waiting to come on. The maths follows the art thread's
 /// patterns_preview.py.
+/// The open air at world x around height y: (roof, floor) over x-hw..x+hw, the HUD
+/// lane counting as roof.
+fn open_band(level: &Level, x: f32, y: f32, hw: f32, cam_y: f32) -> (f32, f32) {
+    let (mut top, mut bot) = (cam_y + HUD_H, f32::MAX);
+    let mut xx = x - hw;
+    loop {
+        let xc = xx.min(x + hw);
+        top = top.max(level.ceil_at(xc, y));
+        bot = bot.min(level.ground_at(xc, y));
+        if xc >= x + hw {
+            break;
+        }
+        xx += 8.0;
+    }
+    (top, bot)
+}
+
+/// Where a swarm flyer flies this frame: its pattern height `want`, bent up or down
+/// (eased, through `e.lift`) to keep clear of the land just ahead and under it.
+/// `from_x`, `from_y`: where it was last frame (in open air).
+fn steer_clear(level: &Level, e: &mut Enemy, from_x: f32, from_y: f32, want: f32, cam_y: f32, dt: f32) -> f32 {
+    const ROOM: f32 = 8.0; // clearance above the land / below a roof
+    const AHEAD: f32 = 70.0; // looks this far along its flight (and a little behind)
+    const RATE: f32 = 520.0; // px/s it can bend its path by
+    let hh = e.kind.half().1 * e.size;
+    let dir = if e.x < from_x - 0.01 { -1.0 } else { 1.0 };
+    let mid = e.x + dir * (AHEAD - 16.0) * 0.5;
+    let (top, bot) = open_band(level, mid, from_y, AHEAD * 0.5 + 8.0, cam_y);
+    let (lo, hi) = (top + hh + ROOM, bot - hh - ROOM);
+    let need = if hi < lo { (lo + hi) * 0.5 } else { want.clamp(lo, hi) } - want;
+    let step = RATE * dt;
+    e.lift += (need - e.lift).clamp(-step, step);
+    // whatever the easing says, it never ends up inside the land right where it is
+    let y = want + e.lift;
+    let (t0, b0) = open_band(level, e.x, from_y, 6.0, cam_y);
+    let (l0, h0) = (t0 + hh, b0 - hh);
+    if h0 >= l0 {
+        let c = y.clamp(l0, h0);
+        e.lift = c - want;
+        c
+    } else {
+        y
+    }
+}
+
 fn swarm_pos(s: &Swarm, k: usize) -> Option<Vec2> {
     let t = s.ut;
     if t < 0.0 {
