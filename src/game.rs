@@ -324,8 +324,13 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Things that stand on the land (flying attackers keep clear of them).
+    pub fn on_ground(self) -> bool {
+        matches!(self, Kind::Fuel | Kind::Rocket | Kind::Tank | Kind::Flak | Kind::Turret | Kind::Truck | Kind::Tower | Kind::Pad | Kind::Radar | Kind::Bank)
+    }
+
     /// Half width / height of the hitbox in art px (from enemies.json sizes).
-    fn half(self) -> (f32, f32) {
+    pub(crate) fn half(self) -> (f32, f32) {
         match self {
             Kind::Fuel => (20.0, 15.0),
             Kind::Rocket => (4.0, 11.0),
@@ -2286,6 +2291,9 @@ impl Game {
         let pl: Vec<(f32, f32, bool)> = self.players.iter().map(|p| (p.x, p.y, p.alive && !p.falling && !self.hidden[p.id])).collect();
         let mut next_id = self.next_id;
         let l2 = self.level_no >= 2;
+        // things standing on the land (fuel tanks, tanks, towers...): flyers keep clear of
+        // them as they do of the land itself
+        let obstacles: Vec<Obstacle> = self.enemies.iter().filter(|e| !e.dead && e.kind.on_ground() && !(e.kind == Kind::Rocket && e.state != 0)).map(Obstacle::of).collect();
 
         for (k, e) in self.enemies.iter_mut().enumerate() {
             if e.dead {
@@ -2625,7 +2633,7 @@ impl Game {
                     let nx = e.x + e.ang.cos() * sp * dt;
                     let ny = e.y + e.ang.sin() * sp * dt;
                     // never into the land: slide along it instead
-                    let (top, bot) = open_band(level, nx, e.y, 12.0, cam_y);
+                    let (top, bot) = open_band(level, &obstacles, nx, e.y, 12.0, Kind::Fighter.half(), cam_y);
                     let hh = Kind::Fighter.half().1 + 3.0;
                     e.x = nx;
                     e.y = if bot - top > 2.0 * hh + 4.0 { ny.clamp(top + hh, bot - hh) } else { ny };
@@ -2812,7 +2820,7 @@ impl Game {
                     e.x = cam + p.x;
                     let want = p.y.clamp(HUD_H + 14.0, SCREEN_H - 14.0);
                     let was_waiting = from_x >= cam + SCREEN_W + 150.0;
-                    e.y = steer_clear(level, e, from_x, if was_waiting { want } else { from_y }, want, cam_y, dt);
+                    e.y = steer_clear(level, &obstacles, e, from_x, if was_waiting { want } else { from_y }, want, cam_y, dt);
                     let gone = match e.kind {
                         Kind::Blade => s.ut > 8.5,
                         _ => s.ut > 2.0 && p.x < -50.0,
@@ -2839,7 +2847,7 @@ impl Game {
                 e.x = s.cx + a.cos() * r;
                 s.cy + a.sin() * r * 0.8
             };
-            e.y = steer_clear(level, e, from_x, from_y, want, cam_y, dt);
+            e.y = steer_clear(level, &obstacles, e, from_x, from_y, want, cam_y, dt);
             if s.unfurled {
                 if s.ut > 10.0 {
                     e.dead = true;
@@ -4828,10 +4836,35 @@ fn ease(u: f32) -> f32 {
 /// Where member k of a new-kind swarm is, in SCREEN px (add cam_x for the world),
 /// or None while it is still waiting to come on. The maths follows the art thread's
 /// patterns_preview.py.
+/// A thing standing on the land, as a box flyers keep out of: (left, right, top, bottom).
+#[derive(Clone, Copy)]
+struct Obstacle(f32, f32, f32, f32);
+
+impl Obstacle {
+    fn of(e: &Enemy) -> Obstacle {
+        let (hw, hh) = e.kind.half();
+        let (hw, hh) = (hw * e.size, hh * e.size);
+        Obstacle(e.x - hw, e.x + hw, e.y - hh, e.y + hh)
+    }
+}
+
 /// The open air at world x around height y: (roof, floor) over x-hw..x+hw, the HUD
-/// lane counting as roof.
-fn open_band(level: &Level, x: f32, y: f32, hw: f32, cam_y: f32) -> (f32, f32) {
+/// lane counting as roof. Things on the land (`obs`) within the flyer's half width
+/// `fw` of that stretch count as land: they raise the floor, unless the flyer (half
+/// height `fh`) is under one, when it lowers the roof.
+fn open_band(level: &Level, obs: &[Obstacle], x: f32, y: f32, hw: f32, (fw, fh): (f32, f32), cam_y: f32) -> (f32, f32) {
     let (mut top, mut bot) = (cam_y + HUD_H, f32::MAX);
+    for o in obs {
+        if o.1 < x - hw - fw || o.0 > x + hw + fw {
+            continue;
+        }
+        // (it stands on the land, so it is a floor unless the flyer is well under it)
+        if y < o.3 + fh {
+            bot = bot.min(o.2);
+        } else {
+            top = top.max(o.3);
+        }
+    }
     let mut xx = x - hw;
     loop {
         let xc = xx.min(x + hw);
@@ -4848,21 +4881,21 @@ fn open_band(level: &Level, x: f32, y: f32, hw: f32, cam_y: f32) -> (f32, f32) {
 /// Where a swarm flyer flies this frame: its pattern height `want`, bent up or down
 /// (eased, through `e.lift`) to keep clear of the land just ahead and under it.
 /// `from_x`, `from_y`: where it was last frame (in open air).
-fn steer_clear(level: &Level, e: &mut Enemy, from_x: f32, from_y: f32, want: f32, cam_y: f32, dt: f32) -> f32 {
+fn steer_clear(level: &Level, obs: &[Obstacle], e: &mut Enemy, from_x: f32, from_y: f32, want: f32, cam_y: f32, dt: f32) -> f32 {
     const ROOM: f32 = 8.0; // clearance above the land / below a roof
     const AHEAD: f32 = 70.0; // looks this far along its flight (and a little behind)
     const RATE: f32 = 520.0; // px/s it can bend its path by
-    let hh = e.kind.half().1 * e.size;
+    let (fw, hh) = (e.kind.half().0 * e.size, e.kind.half().1 * e.size);
     let dir = if e.x < from_x - 0.01 { -1.0 } else { 1.0 };
     let mid = e.x + dir * (AHEAD - 16.0) * 0.5;
-    let (top, bot) = open_band(level, mid, from_y, AHEAD * 0.5 + 8.0, cam_y);
+    let (top, bot) = open_band(level, obs, mid, from_y, AHEAD * 0.5 + 8.0, (fw, hh), cam_y);
     let (lo, hi) = (top + hh + ROOM, bot - hh - ROOM);
     let need = if hi < lo { (lo + hi) * 0.5 } else { want.clamp(lo, hi) } - want;
     let step = RATE * dt;
     e.lift += (need - e.lift).clamp(-step, step);
     // whatever the easing says, it never ends up inside the land right where it is
     let y = want + e.lift;
-    let (t0, b0) = open_band(level, e.x, from_y, 6.0, cam_y);
+    let (t0, b0) = open_band(level, obs, e.x, from_y, 6.0, (fw, hh), cam_y);
     let (l0, h0) = (t0 + hh, b0 - hh);
     if h0 >= l0 {
         let c = y.clamp(l0, h0);

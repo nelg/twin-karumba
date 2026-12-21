@@ -1235,7 +1235,13 @@ mod flyer_tests {
                     if e.x > g.cam_x && e.x < g.cam_x + SCREEN_W {
                         seen += 1;
                         let hh = 6.0;
-                        if level.solid(e.x, e.y + hh) || level.solid(e.x, e.y - hh) {
+                        // inside a thing standing on the land (fuel tank, tank, tower...)?
+                        let (fw, fh) = e.kind.half();
+                        let on_thing = g.enemies.iter().any(|o| {
+                            let (ow, oh) = o.kind.half();
+                            !o.dead && o.kind.on_ground() && !(o.kind == Kind::Rocket && o.state != 0) && (o.x - e.x).abs() < ow + fw * 0.6 && (o.y - e.y).abs() < oh + fh * 0.6
+                        });
+                        if on_thing || level.solid(e.x, e.y + hh) || level.solid(e.x, e.y - hh) {
                             bad += 1;
                             eprintln!("level {} {:?} x={:.0} y={:.0} t={:.1}", n + 1, e.kind, e.x, e.y, g.time);
                         }
