@@ -56,6 +56,8 @@
 
 ### Levels 1 and 2
 - More fuel stacks in the long gaps between fuel tanks.
+- Whirlers, blades, cones, panel fighters and fighters steer round hills, cave roofs
+  and things on the ground (fuel tanks, tanks, towers...) instead of flying through them.
 
 ### Screenshots
 ![Leaving the Mars outpost](https://nelg.github.io/twin-karumba/images/l3-outpost.png)
