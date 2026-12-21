@@ -1210,3 +1210,49 @@ fn draw_board(table: &scores::Table, marks: &[usize], t: f32) {
         draw_text_px_centered("PRESS FIRE", cx, 490.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
     }
 }
+
+#[cfg(test)]
+mod flyer_tests {
+    use super::*;
+    use crate::game::Kind;
+
+    /// Flies levels 1 and 2 on the autopilot (2 players, god mode) and counts frames
+    /// where a flying attacker is inside the land.
+    #[test]
+    fn flyers_keep_out_of_the_land() {
+        let tuning = tuning::Tuning::parse(&assets::read_text("tuning.json"));
+        let cfg = tuning::Cfg::from(&tuning);
+        let mut bad = 0;
+        for (n, file) in ["levels/level1.txt", "levels/level2.txt", "levels/level3.txt"].iter().enumerate() {
+            let level = Level::parse(&assets::read_text(file));
+            let mut g = Game::new(cfg.clone(), &level, true, 0, n + 1, None);
+            g.god = true;
+            let mut seen = 0;
+            for _ in 0..60 * 900 {
+                let inp = autopilot(&g, &level);
+                g.update(&level, [inp, inp], 1.0 / 60.0);
+                for e in g.enemies.iter().filter(|e| !e.dead && matches!(e.kind, Kind::Whirler | Kind::Blade | Kind::Cone | Kind::Panel | Kind::Fighter)) {
+                    if e.x > g.cam_x && e.x < g.cam_x + SCREEN_W {
+                        seen += 1;
+                        let hh = 6.0;
+                        // inside a thing standing on the land (fuel tank, tank, tower...)?
+                        let (fw, fh) = e.kind.half();
+                        let on_thing = g.enemies.iter().any(|o| {
+                            let (ow, oh) = o.kind.half();
+                            !o.dead && o.kind.on_ground() && !(o.kind == Kind::Rocket && o.state != 0) && (o.x - e.x).abs() < ow + fw * 0.6 && (o.y - e.y).abs() < oh + fh * 0.6
+                        });
+                        if on_thing || level.solid(e.x, e.y + hh) || level.solid(e.x, e.y - hh) {
+                            bad += 1;
+                            eprintln!("level {} {:?} x={:.0} y={:.0} t={:.1}", n + 1, e.kind, e.x, e.y, g.time);
+                        }
+                    }
+                }
+                if g.cam_x > level.width - SCREEN_W * 1.5 {
+                    break;
+                }
+            }
+            eprintln!("level {} cam_x {:.0}/{:.0}, flyer-frames on screen {}", n + 1, g.cam_x, level.width, seen);
+        }
+        assert_eq!(bad, 0, "flyer frames inside the land");
+    }
+}
