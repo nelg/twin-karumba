@@ -11,6 +11,7 @@
 
 # cargo strips the program: no debug information to split off
 %global debug_package %{nil}
+%global _build_id_links none
 
 Name:           twin-karumba
 Version:        0.4.0

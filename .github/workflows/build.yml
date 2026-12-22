@@ -178,13 +178,13 @@ jobs:
         include:
           - image: fedora:latest
             install: dnf install -y
-            xvfb: xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers
+            xvfb: xorg-x11-server-Xvfb mesa-dri-drivers
           - image: opensuse/tumbleweed:latest
             install: zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm
-            xvfb: xorg-x11-server-Xvfb xauth Mesa-dri tar gzip
-          - image: openmandriva/cooker:latest
+            xvfb: xorg-x11-server-Xvfb Mesa-dri tar gzip
+          - image: openmandriva/rome:latest
             install: dnf install -y --nogpgcheck
-            xvfb: x11-server-xvfb xauth
+            xvfb: x11-server-xvfb
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     steps:
@@ -199,8 +199,10 @@ jobs:
           rpm -ql twin-karumba
       - name: Play
         run: |
+          Xvfb :99 -screen 0 1280x720x24 &
+          sleep 3
           TK_WINDOWED=1 TK_LEVEL=4 TK_PLAY=1 TK_AUTOPILOT=1 TK_QUIT=12 TK_SHOTS="10:$PWD/shot.png" \
-            LIBGL_ALWAYS_SOFTWARE=1 timeout 120 xvfb-run -a -s "-screen 0 1280x720x24" twin-karumba
+            LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 timeout 120 twin-karumba
           test -s shot.png
 
   arch:
@@ -209,7 +211,7 @@ jobs:
     steps:
       - name: Install the build tools
         run: |
-          pacman -Syu --noconfirm --needed base-devel git sudo desktop-file-utils xorg-server-xvfb xorg-xauth mesa
+          pacman -Syu --noconfirm --needed base-devel git sudo desktop-file-utils xorg-server-xvfb mesa
           useradd -m builder
           echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
       - uses: actions/checkout@v4
@@ -233,8 +235,10 @@ jobs:
           desktop-file-validate /usr/share/applications/twin-karumba.desktop
       - name: Play
         run: |
+          Xvfb :99 -screen 0 1280x720x24 &
+          sleep 3
           TK_WINDOWED=1 TK_LEVEL=4 TK_PLAY=1 TK_AUTOPILOT=1 TK_QUIT=12 TK_SHOTS="10:$PWD/shot.png" \
-            LIBGL_ALWAYS_SOFTWARE=1 timeout 120 xvfb-run -a -s "-screen 0 1280x720x24" twin-karumba
+            LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 timeout 120 twin-karumba
           test -s shot.png
       - uses: actions/upload-artifact@v4
         with:
