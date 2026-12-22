@@ -214,6 +214,61 @@ fn read_inputs(two: bool, mouse_mode: bool, mouse_pos: Vec2) -> [Input; 2] {
     if two { [p1, p2] } else { [p1, Input::default()] }
 }
 
+/// Touch: level 4's laser angle buttons in the briefing (up, down).
+fn angle_pads() -> [touch::Pad; 2] {
+    [touch::Pad::new(846.0, 300.0, 84.0, 60.0, "UP"), touch::Pad::new(846.0, 372.0, 84.0, 60.0, "DOWN")]
+}
+
+/// Level 4's briefing: each player's ship with its laser at the angle picked so far.
+fn draw_angle_choice(game: &Game, sp: &Sprites, t: f32, tc: &touch::Touch) {
+    let n = if game.players[1].joined { 2 } else { 1 };
+    let (x, w) = (330.0, if tc.enabled { 500.0 } else { 600.0 });
+    let h = if n == 2 { 96.0 } else { 196.0 };
+    for i in 0..n {
+        let p = &game.players[i];
+        let c = hud::player_color(i);
+        let y = 262.0 + i as f32 * 100.0;
+        draw_rectangle(x, y, w, h, Color::new(0.04, 0.055, 0.09, 1.0));
+        draw_rectangle_lines(x, y, w, h, 2.0, c);
+        let a = p.laser_adj.round();
+        let label = if a == 0.0 { "LEVEL".to_string() } else { format!("{} {}", a.abs(), if a < 0.0 { "UP" } else { "DOWN" }) };
+        draw_text_px(&format!("{}UP LASER ANGLE", i + 1), x + 10.0, y + 8.0, 1.0, c, None);
+        draw_text_px(&label, x + 10.0, y + 20.0, 3.0, WHITE, None);
+        // the ship, the limits of the adjustment (dim) and the beam
+        let ship = vec2(x + 130.0, y + h / 2.0);
+        let tip = ship + vec2(46.0, 12.0);
+        let reach = w - 200.0;
+        let k = if n == 2 { 0.36 } else { 0.8 };
+        let ray = |deg: f32| {
+            let r = deg.to_radians();
+            // (flattened a little so 15 degrees fits the panel)
+            tip + vec2(reach, reach * r.tan() * k)
+        };
+        for d in [-game.laser_adjust, 0.0, game.laser_adjust] {
+            let q = ray(d);
+            let mut u = 0.0;
+            while u < 1.0 {
+                let (m, o) = (tip + (q - tip) * u, tip + (q - tip) * (u + 0.012));
+                draw_line(m.x, m.y, o.x, o.y, 1.0, Color::new(0.3, 0.4, 0.55, 0.8));
+                u += 0.03;
+            }
+        }
+        let q = ray(a);
+        draw_line(tip.x, tip.y, q.x, q.y, 5.0, Color::new(0.2, 1.0, 0.4, 0.25 + 0.08 * (t * 20.0).sin()));
+        draw_line(tip.x, tip.y, q.x, q.y, 2.0, Color::new(0.6, 1.0, 0.7, 1.0));
+        sp.kx2[i].draw(0, ((t * 24.0) as usize) % 8, ship.x, ship.y, 0.62, 0.0, false, WHITE);
+    }
+    if tc.enabled {
+        for pd in angle_pads() {
+            pd.draw(hud::player_color(0));
+        }
+    }
+    let how = if tc.enabled { "UP / DOWN: ADJUST   TAP ELSEWHERE: TAKE OFF" } else { "UP / DOWN: ADJUST THE LASER    FIRE: TAKE OFF" };
+    let blink = ((t * 2.5) as i32) % 5 != 0;
+    draw_text_px_centered(how, SCREEN_W / 2.0, 486.0, 2.0, if blink { WHITE } else { Color::new(0.6, 0.7, 0.8, 1.0) }, None);
+    draw_text_px_centered("THE ANGLE STAYS SET FOR LEVEL 4 ONLY", SCREEN_W / 2.0, 508.0, 1.0, Color::new(0.6, 0.75, 0.85, 1.0), None);
+}
+
 /// Autopilot in a maze: breadth-first search over the tiles (keeping a tile of clearance
 /// all round) to the far side, then steer for a tile a few steps along the way.
 fn maze_pilot(g: &Game, level: &Level, k: usize) -> Option<Input> {
@@ -282,7 +337,7 @@ fn maze_pilot(g: &Game, level: &Level, k: usize) -> Option<Input> {
 /// Simple autopilot used for automated screenshots/testing (TK_AUTOPILOT=1).
 fn autopilot(g: &Game, level: &Level) -> Input {
     let p = &g.players[0];
-    if !p.alive {
+    if !p.alive || matches!(g.phase, Phase::Briefing(_)) {
         return Input::default();
     }
     if let Some(k) = g.maze {
@@ -371,6 +426,11 @@ fn autopilot(g: &Game, level: &Level) -> Input {
             }
         });
     }
+    // test: TK_AUTOPILOT=low skims the ground with the laser on (for the solar panels)
+    if crate::platform::option("TK_AUTOPILOT").as_deref() == Some("low") {
+        let floor = (0..12).map(|k| level.ground_at(p.x - 60.0 + k as f32 * 14.0, p.y)).fold(f32::MAX, f32::min);
+        return Input { mx, my: ((floor - 34.0 - p.y) / 30.0).clamp(-1.0, 1.0), fire: p.laser_hold < g.cfg.laser_overheat * 0.8, bomb: false, crane: false, mouse: None, auto_crane: false };
+    }
     Input { mx, my, fire, bomb, crane: true, mouse: None, auto_crane: false }
 }
 
@@ -387,6 +447,16 @@ async fn main() {
         for ch in std::env::var("TK_RENDER_MUTE").unwrap_or_default().split(',').filter_map(|c| c.trim().parse().ok()) {
             p.snap_channel_gain(ch, 0.0);
         }
+        // TK_RENDER_SWAP=1:5,10:5 plays those channels on another instrument
+        for t in std::env::var("TK_RENDER_SWAP").unwrap_or_default().split(',') {
+            if let Some((c, i)) = t.split_once(':').and_then(|(c, i)| Some((c.parse().ok()?, i.parse().ok()?))) {
+                p.swap_instruments(&[(c, i)]);
+            }
+        }
+        // TK_RENDER_ORDER=3 starts at that pattern
+        if let Some(o) = std::env::var("TK_RENDER_ORDER").ok().and_then(|o| o.parse().ok()) {
+            p.goto(o);
+        }
         let mut buf = vec![0f32; (secs * audio::RATE as f32) as usize * 2];
         p.mix(&mut buf);
         let bytes: Vec<u8> = buf.iter().flat_map(|x| (((x * 0.5).tanh() * 32000.0) as i16).to_le_bytes()).collect();
@@ -400,6 +470,7 @@ async fn main() {
         Level::parse(&assets::read_text("levels/level1.txt")),
         Level::parse(&assets::read_text("levels/level2.txt")),
         Level::parse(&assets::read_text("levels/level3.txt")),
+        Level::parse(&assets::read_text("levels/level4.txt")),
     ];
     let mut last_lvl = 0usize;
     let sprites = Sprites::load();
@@ -468,6 +539,7 @@ async fn main() {
 
     // test hooks: TK_AUTOPILOT, TK_SHOTS="t:path,t:path", TK_QUIT=seconds, TK_PLAY=1|2
     let autopilot_on = crate::platform::option("TK_AUTOPILOT").is_some();
+    let steps: u32 = crate::platform::option("TK_STEPS").and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut shots: Vec<(f32, String)> = std::env::var("TK_SHOTS")
         .unwrap_or_default()
         .split(',')
@@ -791,13 +863,29 @@ async fn main() {
                         || tc.fire_tap
                         || !tc.taps.is_empty();
                     game.update(level, inputs, dt);
+                    // test: TK_STEPS=n plays n steps per drawn frame (quick autopilot runs)
+                    for _ in 1..steps {
+                        if autopilot_on && matches!(game.phase, Phase::Playing | Phase::Takeoff(_) | Phase::Landing(_)) {
+                            game.update(level, [autopilot(game, level), Input::default()], dt);
+                        }
+                    }
                     game.play_sounds(&mut sfx);
                     hiscore = hiscore.max(game.hiscore);
                     if let Phase::Briefing(t) = game.phase {
                         // the briefing: fire launches the Midge (tests go on by themselves)
-                        if t > 1.0 && (fire_now || (crate::platform::option("TK_AUTOPILOT").is_some() && t > 2.0)) {
-                            game.phase = Phase::Playing;
-                            game.message = Some(("SECTION 1".into(), 2.0));
+                        // (level 4, touch: the angle buttons first; a tap anywhere else goes on)
+                        let mut on_pad = false;
+                        if tc.enabled && game.laser_adjust > 0.0 {
+                            for (pd, d) in angle_pads().iter().zip([-1.0, 1.0]) {
+                                if pd.hit(&tc.taps) {
+                                    let p = &mut game.players[0];
+                                    p.laser_adj = (p.laser_adj.round() + d).clamp(-game.laser_adjust, game.laser_adjust);
+                                    on_pad = true;
+                                }
+                            }
+                        }
+                        if t > 1.0 && !on_pad && (fire_now || (crate::platform::option("TK_AUTOPILOT").is_some() && t > 2.0)) {
+                            game.launch();
                         }
                     }
                     match game.phase {
@@ -903,7 +991,11 @@ async fn main() {
                 hud::draw(game, &sprites, clock, !tc.enabled || tc.keyboard_seen);
                 if let Phase::Briefing(t) = game.phase {
                     let a = (t / 0.4).min(1.0);
-                    draw_texture_ex(&sprites.briefing, 0.0, 0.0, Color::new(1.0, 1.0, 1.0, a), DrawTextureParams { dest_size: Some(vec2(SCREEN_W, SCREEN_H)), ..Default::default() });
+                    let page = if game.level_no >= 4 { &sprites.briefing4 } else { &sprites.briefing };
+                    draw_texture_ex(page, 0.0, 0.0, Color::new(1.0, 1.0, 1.0, a), DrawTextureParams { dest_size: Some(vec2(SCREEN_W, SCREEN_H)), ..Default::default() });
+                    if game.laser_adjust > 0.0 {
+                        draw_angle_choice(game, &sprites, clock, &tc);
+                    }
                 }
                 game.draw_message();
                 if !*paused && matches!(game.phase, Phase::Playing) {
@@ -1223,7 +1315,7 @@ mod flyer_tests {
         let tuning = tuning::Tuning::parse(&assets::read_text("tuning.json"));
         let cfg = tuning::Cfg::from(&tuning);
         let mut bad = 0;
-        for (n, file) in ["levels/level1.txt", "levels/level2.txt", "levels/level3.txt"].iter().enumerate() {
+        for (n, file) in ["levels/level1.txt", "levels/level2.txt", "levels/level3.txt", "levels/level4.txt"].iter().enumerate() {
             let level = Level::parse(&assets::read_text(file));
             let mut g = Game::new(cfg.clone(), &level, true, 0, n + 1, None);
             g.god = true;

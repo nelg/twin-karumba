@@ -39,6 +39,12 @@ const HARP: usize = 9;
 const SECTION_ORDER: [usize; 5] = [0, 4, 8, 14, 16];
 const VOLUME: f32 = 0.16;
 
+/// Solar Run (level 4): the instruments for P1's lead and P2's harmony, stage by stage.
+/// 2 buzz, 3 soft square, 4 wide saw, 5 twang guitar, 6 pan flute, 7 synth pluck, 8 brass.
+const SOLAR_LEADS: [(usize, usize); 8] = [(2, 6), (5, 7), (4, 3), (6, 7), (7, 6), (8, 3), (3, 5), (5, 4)];
+/// Where its theme starts in the order list: the two times it comes round.
+const SOLAR_THEMES: [usize; 2] = [3, 9];
+
 /// The channel mix we want right now. Compared each frame; only changes are sent.
 #[derive(Clone, Copy, PartialEq)]
 struct Mix {
@@ -54,6 +60,8 @@ pub struct Director {
     level2: Option<usize>,
     /// level 3: Deep Shift
     level3: Option<usize>,
+    /// level 4: Solar Run (P1 lead on channel 1 with its echo on 10, P2 lead on channel 2)
+    level4: Option<usize>,
     /// which level's music to play: 1 = Karumba Beach with its cues, 2+ = level 2's song
     pub level: usize,
     p2_ch: usize,
@@ -72,6 +80,7 @@ impl Director {
             beach: song("karumba-beach-game"),
             level2: song(level2_song),
             level3: song("twin-karumba-deep-shift"),
+            level4: song("twin-karumba-solar-run"),
             level: 1,
             p2_ch: if p2_lead == "harp" { HARP } else { FLUTE },
             section: None,
@@ -121,6 +130,42 @@ impl Director {
         audio.set_music_volume(vol);
 
         // level 2 and on: just loop that level's song (Fifth Rotor loops back to its theme)
+        if self.level >= 4 {
+            if let Some(s) = self.level4 {
+                self.start(audio, s);
+                // each stage has its own pair of leads, and comes in on the theme
+                let mid_col = ((game.cam_x + SCREEN_W / 2.0) / TILE) as usize;
+                let sec = game.sections.iter().rposition(|s| s.0 <= mid_col).unwrap_or(0);
+                if self.section != Some(sec) {
+                    let (p1, p2) = SOLAR_LEADS[sec % SOLAR_LEADS.len()];
+                    let set = [(1, p1), (10, p1), (2, p2)];
+                    let order = if sec == 0 { 0 } else { SOLAR_THEMES[sec % 2] };
+                    match self.section {
+                        Some(old) if sec == old + 1 => audio.with_song(|p| p.queue_order_with(order, &set)),
+                        _ => audio.with_song(|p| {
+                            p.goto(order);
+                            p.swap_instruments(&set);
+                        }),
+                    }
+                    self.section = Some(sec);
+                }
+                // each player's lead only while they fly (alone, P1 has the tune to themselves)
+                let [p1, p2] = &game.players;
+                let coop = p2.joined && !p2.out;
+                let on = |b: bool| if b { 1.0 } else { 0.0 };
+                let mix = Mix { chip: on(!coop || p1.alive && !p1.out), twang: 0.0, accordion: 0.0, p2: on(coop && p2.alive), cave: false };
+                if self.mix != Some(mix) {
+                    let fresh = self.mix.is_none();
+                    audio.with_song(|p| {
+                        for (ch, g) in [(1, mix.chip), (10, mix.chip), (2, mix.p2)] {
+                            if fresh { p.snap_channel_gain(ch, g) } else { p.set_channel_gain(ch, g) }
+                        }
+                    });
+                    self.mix = Some(mix);
+                }
+                return;
+            }
+        }
         if self.level >= 3 {
             if let Some(s) = self.level3 {
                 self.start(audio, s);

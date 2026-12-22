@@ -1,5 +1,19 @@
 # Changes
 
+## v0.4.0: Level 4, Deep in Enemy Territory
+
+- Back in the heli for 8 stages: the front line, rocket fields, the enemy airfield, the
+  solar farm, the mirror works, whirler country, the shipyard and the run home. Far more
+  flyers and rockets than before, and no boss.
+- **Solar panels are mirrors.** Your laser turns 90° off them, and under a roof it can
+  bounce from panel to panel to reach what you can't hit directly.
+- **The gallium shield.** The gallium from level 3 makes your shield twice as strong, in a
+  new colour (emerald for player 1, amber for player 2). When it breaks, the blast clears
+  the enemies and shots around you.
+- **Laser angle.** Before take-off Commander Rhee offers to angle your laser, up to 15° up
+  or down. It lasts for level 4 only, and in level 4 a new ship always has the laser.
+- New music, "Solar Run", with a different lead instrument in each stage.
+
 ## v0.3.0: Level 3, the Gallium Mines
 
 ### New: level 3

@@ -65,6 +65,10 @@ Debug keys: **1** to **9** (top row or keypad) jump to that section. **F3** swap
 
 The title logo is the chrome style; set `title.logo` to `sunset` in tuning.json for the sunset racer one. The game opens full screen in CRT mode. Other keys: **V** or **F2** toggles CRT mode, **N** toggles sound, **P** pauses, **F11** toggles full screen, **Esc** returns to the title (or quits from the title).
 
+**Level 4:** the briefing asks if you want your laser angled, up to 15° up or down (up / down keys, fire to take off; each player sets their own, and it only lasts for level 4). Solar panels turn the laser 90°, again and again under a roof. In the level file `/` is a panel on the ground and `\` one under a roof; the header's `shield: gallium` and `laser_adjust: 15` switch on the stronger shield and the choice.
+
+Test switches for it: `TK_LEVEL=4`, `TK_LASER_ANGLE=-10` (minus is up), `TK_AUTOPILOT=low` (skims the ground with the laser on) and `TK_STEPS=50` (plays 50 steps per drawn frame).
+
 ## What's in
 
 - **Level:** reads the shared ASCII file and smooths it like `level_render.py`. Meadows roll, rock slopes, while cliffs and metal keep hard edges. The `<` and `>` markers slow the scroll in the cave, and the section digits act as checkpoints.

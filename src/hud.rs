@@ -14,6 +14,9 @@ pub fn player_color(i: usize) -> Color {
     if i == 0 { Color::new(0.35, 0.92, 1.0, 1.0) } else { Color::new(1.0, 0.42, 0.92, 1.0) }
 }
 
+/// The gallium shield's colours (level 4): P1 emerald, P2 amber.
+pub const GALLIUM: [Color; 2] = [Color::new(0.2, 1.0, 0.45, 1.0), Color::new(1.0, 0.7, 0.2, 1.0)];
+
 fn bar(x: f32, y: f32, w: f32, h: f32, frac: f32, cols: [Color; 3]) {
     draw_rectangle(x - 1.0, y - 1.0, w + 2.0, h + 2.0, OL);
     draw_rectangle(x, y, w, h, Color::new(34.0 / 255.0, 30.0 / 255.0, 56.0 / 255.0, 1.0));
@@ -66,6 +69,7 @@ pub fn draw(g: &Game, sp: &Sprites, t: f32, join_hint: bool) {
         };
         draw_text_px("FUEL", gx, 4.0, 1.0, if low { fuel_col } else { Color::new(1.0, 0.9, 0.6, 1.0) }, None);
         bar(gx + 22.0, 4.0, 80.0, 5.0, p.fuel, [Color::new(1.0, 1.0, 0.8, 1.0), fuel_col, Color::new(0.6, 0.4, 0.1, 1.0)]);
+        let col = if g.gallium_shield { GALLIUM[i] } else { col };
         draw_text_px("SHLD", gx, 13.0, 1.0, col, None);
         let sc = Color::new(col.r * 0.8, col.g * 0.8, col.b * 0.8, 1.0);
         bar(gx + 22.0, 13.0, 80.0, 5.0, p.shield, [WHITE, sc, Color::new(col.r * 0.4, col.g * 0.4, col.b * 0.5, 1.0)]);

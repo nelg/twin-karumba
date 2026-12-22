@@ -274,6 +274,9 @@
   "hangar_bombed": "stops further launches (Glen confirmed)"
  },
  "shield": {
+  "_gallium": "level 4: hits cost this much of the usual, and a shield that breaks blasts enemies and shots this close (art px)",
+  "gallium_cost_factor": 0.5,
+  "gallium_burst_radius": 150,
   "enemy_shot_cost": 0.3333,
   "ram_cost": {
    "balloon": 1.0,

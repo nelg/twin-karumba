@@ -183,6 +183,10 @@ pub struct Sprites {
     pub cart: Sheet,
     pub rail: Texture2D,
     pub briefing: Texture2D,
+    /// level 4: its briefing, the mirror solar panels (floor, roof) and the gallium shield
+    pub briefing4: Texture2D,
+    pub solar: [Sheet; 2],
+    pub shield_gallium: [Sheet; 2],
     pub balloon: Sheet,
     /// new whirlers (2 colour rows x 8 frames): blades, cones, twin-panel fighters
     pub blade: Sheet,
@@ -313,6 +317,9 @@ impl Sprites {
             cart: s("level3/mine-cart-sheet", 88.0, 60.0),
             rail: texture("sprites/level3/rail-tile.png"),
             briefing: texture("sprites/level3/briefing.png"),
+            briefing4: texture("sprites/level4/briefing.png"),
+            solar: [s("level4/solar-panel-sheet", 80.0, 56.0), s("level4/solar-panel-roof-sheet", 80.0, 56.0)],
+            shield_gallium: [s("shield-gallium-p1-sheet", 400.0, 240.0), s("shield-gallium-p2-sheet", 400.0, 240.0)],
             balloon: s("balloon-sheet", 80.0, 114.0),
             blade: s("whirler-blade-sheet", 64.0, 64.0),
             cone: s("whirler-cone-sheet", 64.0, 64.0),

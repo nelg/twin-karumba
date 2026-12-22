@@ -343,6 +343,10 @@ pub struct Player {
     pub tempo_scale: f32,
     /// Jump to this order when the current pattern ends.
     queued_order: Option<usize>,
+    /// Channels that play another instrument than the song says (0 = as written), and
+    /// the set to change to when the queued jump happens.
+    swap: Vec<usize>,
+    queued_swap: Option<Vec<(usize, usize)>>,
     pub volume: f32,
 }
 
@@ -365,6 +369,8 @@ impl Player {
             fade_per_s: 1.5,
             tempo_scale: 1.0,
             queued_order: None,
+            swap: vec![0; n],
+            queued_swap: None,
             volume: 1.0,
             module,
         };
@@ -394,9 +400,25 @@ impl Player {
         self.tick_left = 0.0;
         self.pending = None;
         self.queued_order = None;
+        self.queued_swap = None;
         for c in self.chans.iter_mut() {
             c.active = false;
         }
+    }
+
+    /// Plays channels on other instruments (channel, instrument from 1), from their next note on.
+    pub fn swap_instruments(&mut self, set: &[(usize, usize)]) {
+        for &(ch, ins) in set {
+            if let Some(s) = self.swap.get_mut(ch) {
+                *s = ins;
+            }
+        }
+    }
+
+    /// Like `queue_order`, changing instruments (see `swap_instruments`) at the same moment.
+    pub fn queue_order_with(&mut self, order: usize, set: &[(usize, usize)]) {
+        self.queued_order = Some(order);
+        self.queued_swap = Some(set.to_vec());
     }
 
     /// Jumps to an order when the pattern playing now ends, so it stays in time.
@@ -480,6 +502,9 @@ impl Player {
         if self.row == 0 {
             if let Some(q) = self.queued_order.take() {
                 self.order = q;
+                if let Some(set) = self.queued_swap.take() {
+                    self.swap_instruments(&set);
+                }
             }
         }
         if self.order >= self.module.orders.len() {
@@ -509,7 +534,10 @@ impl Player {
         }
     }
 
-    fn row_cell(&mut self, ch: usize, cell: Cell) {
+    fn row_cell(&mut self, ch: usize, mut cell: Cell) {
+        if cell.ins > 0 && self.swap[ch] > 0 {
+            cell.ins = self.swap[ch] as u8;
+        }
         let m = self.module.clone(); // cheap: it's an Arc
         // Rust note: we borrow several fields of `self` at once by destructuring it;
         // `&mut self.chans[ch]` alone would lock all of `self` while `c` is alive.
