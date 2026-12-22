@@ -13,7 +13,8 @@
   new colour (emerald for player 1, amber for player 2). When it breaks, the blast clears
   the enemies and shots around you.
 - **Laser angle.** Before take-off Commander Rhee offers to angle your laser, up to 35° up
-  or down. It lasts for level 4 only, and in level 4 a new ship always has the laser.
+  or down. It lasts for level 4 only, and in level 4 a new ship always has
+  the laser and a full shield.
 - New music, "Solar Run", with a different lead instrument in each stage.
 - Linux packages for Arch and for RPM distributions (Fedora, OpenMandriva, openSUSE), with a
   menu entry and icon. Installed this way, high scores are kept in `~/.local/share/twin-karumba/`.

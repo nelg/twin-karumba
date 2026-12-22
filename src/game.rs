@@ -1352,7 +1352,9 @@ impl Game {
         p.reload_t = 10.0;
         p.laser_target = None;
         if self.level_no >= 4 {
-            // level 4 is built round the laser: a new ship always has it
+            // level 4 is too thick with enemies to survive bare, and is built round the
+            // laser: a new ship comes with both
+            p.shield = 1.0;
             p.laser = true;
             p.laser_green = true;
             p.laser_hot = 0.0;
