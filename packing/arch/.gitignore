@@ -1,0 +1,5 @@
+# makepkg output
+/src/
+/pkg/
+/twin-karumba/
+*.pkg.tar.zst

@@ -24,6 +24,7 @@ use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use macroquad::prelude::*;
 use pixel::{draw_text_px, draw_text_px_centered};
 use terrain::{RgbImg, Terrain};
+use macroquad::miniquad::conf::Icon;
 
 fn conf() -> Conf {
     Conf {
@@ -35,6 +36,14 @@ fn conf() -> Conf {
         // opens full screen unless TK_WINDOWED is set (F11 toggles); always on phones.
         // In the browser the game fills the page and full screen is the browser's own (F11)
         fullscreen: cfg!(target_os = "android") || (!platform::WEB && std::env::var("TK_WINDOWED").is_err()),
+        // the window's icon (the Android one, see packing/icon/README.md)
+        icon: Some(Icon {
+            small: *include_bytes!("../packing/icon/icon-16.rgba"),
+            medium: *include_bytes!("../packing/icon/icon-32.rgba"),
+            big: *include_bytes!("../packing/icon/icon-64.rgba"),
+        }),
+        // Linux desktops match this with StartupWMClass in packing/linux/twin-karumba.desktop
+        platform: macroquad::miniquad::conf::Platform { linux_wm_class: "twin-karumba", ..Default::default() },
         ..Default::default()
     }
 }

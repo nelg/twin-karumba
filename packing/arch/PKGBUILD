@@ -1,0 +1,39 @@
+# Maintainer: Glen Ogilvie <nelg at linuxsolutions dot co dot nz>
+
+# The game is one executable with everything built in. The installation steps
+# are in packing/linux/install.sh (shared with the RPM package).
+#     makepkg -si
+
+pkgname=twin-karumba
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Side-scrolling arcade shooter with a twin-rotor heli gunship, for 1 or 2 players"
+arch=('x86_64')
+url="https://github.com/nelg/twin-karumba"
+license=('LicenseRef-Twin-Karumba-Beta')
+# the X11, OpenGL and sound libraries are opened at run time
+depends=('glibc' 'gcc-libs' 'libx11' 'libxi' 'libxkbcommon' 'libglvnd' 'libpulse' 'hicolor-icon-theme')
+optdepends=('alsa-lib: sound without PulseAudio or PipeWire')
+makedepends=('git' 'cargo')
+options=('!debug')
+source=("git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --features embed
+}
+
+package() {
+  cd "$pkgname"
+  CARGO_TARGET_DIR=target sh packing/linux/install.sh "$pkgdir"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE AUTHORS
+}

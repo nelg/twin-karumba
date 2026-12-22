@@ -13,6 +13,8 @@
 - **Laser angle.** Before take-off Commander Rhee offers to angle your laser, up to 15° up
   or down. It lasts for level 4 only, and in level 4 a new ship always has the laser.
 - New music, "Solar Run", with a different lead instrument in each stage.
+- Linux packages for Arch and for RPM distributions (Fedora, OpenMandriva, openSUSE), with a
+  menu entry and icon. Installed this way, high scores are kept in `~/.local/share/twin-karumba/`.
 
 ## v0.3.0: Level 3, the Gallium Mines
 

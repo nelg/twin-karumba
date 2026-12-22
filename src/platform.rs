@@ -55,7 +55,8 @@ pub fn option(name: &str) -> Option<String> {
 
 /// Where a save file (high scores, the phone's device name) lives on disk:
 /// Android uses the app's private folder, a single-file build the folder next to
-/// the executable, otherwise the folder above assets/.
+/// the executable, otherwise the folder above assets/. Installed by a Linux package
+/// (/usr/bin, which players can't write to) it's ~/.local/share/twin-karumba/.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_path(name: &str) -> std::path::PathBuf {
     use crate::assets;
@@ -66,10 +67,25 @@ pub fn save_path(name: &str) -> std::path::PathBuf {
     }
     if assets::embedded() {
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+            if cfg!(target_os = "linux") && dir.starts_with("/usr") {
+                if let Some(data) = user_data_dir() {
+                    let _ = std::fs::create_dir_all(&data);
+                    return data.join(name);
+                }
+            }
             return dir.join(name);
         }
     }
     assets::asset_dir().join("..").join(name)
+}
+
+/// The player's own data folder on Linux ($XDG_DATA_HOME, normally ~/.local/share).
+#[cfg(not(target_arch = "wasm32"))]
+fn user_data_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = xdg.or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("twin-karumba"))
 }
 
 /// Reads a small save file (None if there isn't one).

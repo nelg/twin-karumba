@@ -28,7 +28,7 @@ The first build downloads and compiles the dependencies, which takes about a min
 
 **Android build:** `android/build-apk.sh` makes `target/android-apk/twin-karumba.apk` (it needs the Android SDK and NDK; the comments at the top list what else). The pipeline runs it as the `android` job. The game code is the same; `src/touch.rs` adds the touch controls.
 
-**Single-file build** (for packaging): `cargo build --release --features embed` packs everything in `assets/` into the executable (about 5.4 MB instead of 1.9 MB), so `target/release/twin-karumba-rs` runs on its own with no `assets/` folder. The high score is then saved next to the executable. Without the flag the game reads the `assets/` folder as usual, which is handier while editing art, levels or tuning.json. `build.rs` does the packing; no extra libraries are needed.
+**Single-file build** (for packaging): `cargo build --release --features embed` packs everything in `assets/` into the executable (about 5.4 MB instead of 1.9 MB), so `target/release/twin-karumba-rs` runs on its own with no `assets/` folder. The high score is then saved next to the executable (or in `~/.local/share/twin-karumba/` when it's installed under `/usr`). Without the flag the game reads the `assets/` folder as usual, which is handier while editing art, levels or tuning.json. `build.rs` does the packing; no extra libraries are needed.
 
 ## Play it in a browser
 
@@ -64,6 +64,8 @@ Hold fire for the cannon and hold bomb to keep dropping torpedoes as they reload
 Debug keys: **1** to **9** (top row or keypad) jump to that section. **F3** swaps the music to level 2's song (Fifth Rotor) and back.
 
 The title logo is the chrome style; set `title.logo` to `sunset` in tuning.json for the sunset racer one. The game opens full screen in CRT mode. Other keys: **V** or **F2** toggles CRT mode, **N** toggles sound, **P** pauses, **F11** toggles full screen, **Esc** returns to the title (or quits from the title).
+
+**Linux packages:** `packing/` builds an Arch package and an RPM, both with a menu entry and the Android icon. Run `makepkg -si` in `packing/arch`, or see the top of `packing/rpm/twin-karumba.spec`. The version is in `Cargo.toml`, `packing/arch/PKGBUILD` and the spec: change all three together (the GitHub build checks they match).
 
 **Level 4:** the briefing asks if you want your laser angled, up to 15° up or down (up / down keys, fire to take off; each player sets their own, and it only lasts for level 4). Solar panels turn the laser 90°, again and again under a roof. In the level file `/` is a panel on the ground and `\` one under a roof; the header's `shield: gallium` and `laser_adjust: 15` switch on the stronger shield and the choice.
 
