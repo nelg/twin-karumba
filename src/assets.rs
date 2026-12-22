@@ -318,7 +318,7 @@ impl Sprites {
             rail: texture("sprites/level3/rail-tile.png"),
             briefing: texture("sprites/level3/briefing.png"),
             briefing4: texture("sprites/level4/briefing.png"),
-            solar: [s("level4/solar-panel-sheet", 80.0, 56.0), s("level4/solar-panel-roof-sheet", 80.0, 56.0)],
+            solar: [s("level4/solar-panel-sheet", 80.0, 80.0), s("level4/solar-panel-roof-sheet", 80.0, 80.0)],
             shield_gallium: [s("shield-gallium-p1-sheet", 400.0, 240.0), s("shield-gallium-p2-sheet", 400.0, 240.0)],
             balloon: s("balloon-sheet", 80.0, 114.0),
             blade: s("whirler-blade-sheet", 64.0, 64.0),

@@ -182,20 +182,19 @@ jobs:
           - image: opensuse/tumbleweed:latest
             install: zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm
             xvfb: xorg-x11-server-Xvfb Mesa-dri tar gzip
-          - image: openmandriva/rome:latest
+          - image: openmandriva/cooker:latest
             install: dnf install -y --nogpgcheck
             xvfb: x11-server-xvfb
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     steps:
-      - name: Install the virtual screen
-        run: ${{ matrix.install }} ${{ matrix.xvfb }}
       - uses: actions/download-artifact@v4
         with:
           name: twin-karumba-rpm
-      - name: Install the package
+      # (in one go: on a rolling distribution a second run may meet a half-updated system)
+      - name: Install the package and a virtual screen
         run: |
-          ${{ matrix.install }} ./twin-karumba-linux-x86_64.rpm
+          ${{ matrix.install }} ./twin-karumba-linux-x86_64.rpm ${{ matrix.xvfb }}
           rpm -ql twin-karumba
       - name: Play
         run: |

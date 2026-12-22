@@ -247,11 +247,11 @@ fn draw_angle_choice(game: &Game, sp: &Sprites, t: f32, tc: &touch::Touch) {
         let ship = vec2(x + 130.0, y + h / 2.0);
         let tip = ship + vec2(46.0, 12.0);
         let reach = w - 200.0;
-        let k = if n == 2 { 0.36 } else { 0.8 };
         let ray = |deg: f32| {
-            let r = deg.to_radians();
-            // (flattened a little so 15 degrees fits the panel)
-            tip + vec2(reach, reach * r.tan() * k)
+            let v = vec2(1.0, deg.to_radians().tan());
+            // the true angle, cut off where the beam would leave the box
+            let room = if deg < 0.0 { tip.y - y - 4.0 } else { y + h - 4.0 - tip.y };
+            tip + v * reach.min(room / v.y.abs().max(0.001))
         };
         for d in [-game.laser_adjust, 0.0, game.laser_adjust] {
             let q = ray(d);
@@ -890,7 +890,7 @@ async fn main() {
                             for (pd, d) in angle_pads().iter().zip([-1.0, 1.0]) {
                                 if pd.hit(&tc.taps) {
                                     let p = &mut game.players[0];
-                                    p.laser_adj = (p.laser_adj.round() + d).clamp(-game.laser_adjust, game.laser_adjust);
+                                    p.laser_adj = (p.laser_adj.round() + d * 5.0).clamp(-game.laser_adjust, game.laser_adjust);
                                     on_pad = true;
                                 }
                             }

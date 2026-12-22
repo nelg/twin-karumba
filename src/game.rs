@@ -11,7 +11,7 @@
 
 use crate::assets::{Sfx, Sprites};
 use crate::fx::{AnimKind, Fx};
-use crate::level::{Level, SCREEN_H, SCREEN_W, TILE};
+use crate::level::{Level, Thing, SCREEN_H, SCREEN_W, TILE};
 use crate::pixel::draw_text_px_centered;
 use crate::tuning::Cfg;
 use macroquad::prelude::*;
@@ -579,19 +579,61 @@ pub enum Phase {
     Over(f32),
 }
 
-/// A solar panel: a mirror for the players' lasers.
+/// A solar panel: a mirror for the players' lasers. Bombs blow it up.
 pub struct Panel {
+    /// the middle of the mirror
     pub x: f32,
     pub y: f32,
+    /// hangs from a roof
     pub roof: bool,
+    /// the mirror's slope in degrees: 0 lies flat, 45 leans like a /, 135 like a \
+    pub slope: f32,
+    pub dead: bool,
     /// > 0 just after a beam turned on it
     pub lit: f32,
 }
 
-/// Half size of a panel's mirror (art px).
-const PANEL_HALF: Vec2 = vec2(13.0, 11.0);
+impl Panel {
+    /// From the middle of the mirror to one of its ends. It spans one tile across, so
+    /// panels on neighbouring tiles touch, but a steep one is at most 32 art px long.
+    pub fn arm(&self) -> Vec2 {
+        let (s, c) = self.slope.to_radians().sin_cos();
+        vec2(c, -s) * (TILE / 2.0 / c.abs().max(0.01)).min(16.0)
+    }
+
+    /// The level file's letters: / and \ slope 45 degrees (\ hangs from a roof), the digits
+    /// 0-8 slope 20 degrees each (2 = 40 degrees) and hang when the tile above is solid.
+    fn from_thing(level: &Level, t: &Thing) -> Option<Panel> {
+        let slope = match t.ch {
+            '/' | '\\' => 45.0,
+            '0'..='8' => t.ch.to_digit(10)? as f32 * 20.0,
+            _ => return None,
+        };
+        let (x, above) = (t.x(), t.y() - TILE);
+        let roof = t.ch == '\\' || (t.ch != '/' && level.solid(x, above));
+        let y = if roof { roof_over(level, t) + PANEL_POST } else { floor_under(level, t) - PANEL_POST };
+        Some(Panel { x, y, roof, slope, dead: false, lit: 0.0 })
+    }
+}
+
+/// How far the middle of a panel's mirror is off the ground or the roof (art px).
+const PANEL_POST: f32 = 18.0;
 /// A beam turns on at most this many panels.
-const MAX_BENDS: usize = 8;
+const MAX_BENDS: usize = 16;
+/// Points for bombing a panel.
+const PANEL_SCORE: i32 = 50;
+
+/// What a thing stands on: the ground, or the metal block (%) right under it.
+fn floor_under(level: &Level, t: &Thing) -> f32 {
+    let y = t.y() + TILE;
+    if !level.tall && level.block(t.x(), y) { y - TILE / 2.0 } else { level.ground_at(t.x(), t.y()) }
+}
+
+/// What a thing hangs from: the roof, or the metal block (%) right above it.
+fn roof_over(level: &Level, t: &Thing) -> f32 {
+    let y = t.y() - TILE;
+    if !level.tall && level.block(t.x(), y) { y + TILE / 2.0 } else { level.ceil_at(t.x(), t.y()) }
+}
 
 pub struct Game {
     pub cfg: Cfg,
@@ -760,16 +802,7 @@ impl Game {
             mates: Vec::new(),
             mate_shots: Vec::new(),
             walkers: Vec::new(),
-            panels: level
-                .things
-                .iter()
-                .filter(|t| matches!(t.ch, '/' | '\\'))
-                .map(|t| {
-                    let roof = t.ch == '\\';
-                    let y = if roof { level.ceil_at(t.x(), t.y()) + 16.0 } else { level.ground_at(t.x(), t.y()) - 15.0 };
-                    Panel { x: t.x(), y, roof, lit: 0.0 }
-                })
-                .collect(),
+            panels: level.things.iter().filter_map(|t| Panel::from_thing(level, t)).collect(),
             gallium_shield: level.gallium_shield,
             laser_adjust: level.laser_adjust,
             pads: level.things_of('_').map(|t| vec2(t.x(), level.ground_at(t.x(), t.y()))).collect(),
@@ -909,12 +942,11 @@ impl Game {
         }
     }
 
-    /// Where a player's laser goes from `tip` along `dir`: turning 90 degrees on each solar
-    /// panel it meets, until it hits an enemy, the land or the edge of the view.
+    /// Where a player's laser goes from `tip` along `dir`: reflecting off each solar panel
+    /// it meets as light does off a mirror, until it hits an enemy, the land or the edge of the view.
     /// Returns the panels it turned on with the points where it turned, its end, and the enemy.
     fn trace_laser(&self, level: &Level, tip: Vec2, dir: Vec2) -> (Vec<(usize, Vec2)>, Vec2, Option<usize>) {
         let (cam, cy) = (self.cam_x, self.cam_y);
-        let fwd = if dir.x < 0.0 { -1.0 } else { 1.0 };
         let (mut from, mut dir) = (tip, dir);
         let mut bends: Vec<(usize, Vec2)> = Vec::new();
         loop {
@@ -931,10 +963,10 @@ impl Game {
             let mut panel: Option<(usize, f32)> = None;
             if bends.len() < MAX_BENDS {
                 for (k, pn) in self.panels.iter().enumerate() {
-                    if Some(k) == last || (pn.x - from.x).abs() > 1200.0 {
+                    if Some(k) == last || pn.dead || (pn.x - from.x).abs() > 1200.0 {
                         continue;
                     }
-                    if let Some(s) = ray_box(from, dir, vec2(pn.x, pn.y), PANEL_HALF) {
+                    if let Some(s) = ray_line(from, dir, vec2(pn.x, pn.y), pn.arm()) {
                         if s < end_s && panel.is_none_or(|p| s < p.1) {
                             panel = Some((k, s));
                         }
@@ -969,21 +1001,10 @@ impl Game {
             let Some((k, s)) = panel else {
                 return (bends, from + dir * end_s, None);
             };
-            // turn 90 degrees, away from the panel's side: up off the ground, down off a
-            // roof; when both ways are about level (a beam from straight below), onwards
-            let mid = vec2(self.panels[k].x, self.panels[k].y);
-            let at = from + dir * (s + (mid - from - dir * s).dot(dir).max(0.0));
+            let at = from + dir * s;
             bends.push((k, at));
-            let (a, b) = (vec2(-dir.y, dir.x), vec2(dir.y, -dir.x));
-            let away = if self.panels[k].roof { 1.0 } else { -1.0 };
-            // a beam within 30 degrees of upright turns onwards; a flatter one turns away
-            dir = if dir.y.abs() > 0.86 {
-                if a.x * fwd > 0.0 { a } else { b }
-            } else if a.y * away > 0.0 {
-                a
-            } else {
-                b
-            };
+            let along = self.panels[k].arm().normalize();
+            dir = (along * 2.0 * dir.dot(along) - dir).normalize();
             from = at;
         }
     }
@@ -1450,7 +1471,7 @@ impl Game {
                     // level 4: up / down sets each player's laser angle
                     for i in 0..2 {
                         let a = self.players[i].laser_adj;
-                        let b = (a + inputs[i].my * 11.0 * dt).clamp(-self.laser_adjust, self.laser_adjust);
+                        let b = (a + inputs[i].my * 18.0 * dt).clamp(-self.laser_adjust, self.laser_adjust);
                         self.players[i].laser_adj = if inputs[i].my == 0.0 { a.round() } else { b };
                         if a.round() != b.round() {
                             self.sfx("cannon", 0.15);
@@ -2127,7 +2148,7 @@ impl Game {
             let (x, y) = (t.x(), t.y());
             let id = self.new_id();
             let on_ground = |k: Kind| {
-                let mut e = Enemy::new(id, k, x, level.ground_at(x, t.y()) - k.half().1);
+                let mut e = Enemy::new(id, k, x, floor_under(level, t) - k.half().1);
                 e.oy = e.y;
                 e
             };
@@ -2158,7 +2179,7 @@ impl Game {
                     Some(e)
                 }
                 'C' => {
-                    let mut e = Enemy::new(id, Kind::Turret, x, level.ceil_at(x, t.y()).max(TILE) + 10.0);
+                    let mut e = Enemy::new(id, Kind::Turret, x, roof_over(level, t).max(TILE) + 10.0);
                     e.var = gen_range(0, 3);
                     e.aim = 2.2; // barrel pointing down and back
                     Some(e)
@@ -2382,7 +2403,7 @@ impl Game {
 
     /// How far a tank/truck can drive from x: flat-ish ground, no cliffs or steep slopes.
     fn drive_range(&self, level: &Level, x: f32, y: f32) -> (f32, f32) {
-        let ok = |xx: f32| level.slope_deg_at(xx, y).abs() <= self.cfg.tank_slope && level.col_at(xx).gtype != '█';
+        let ok = |xx: f32| level.slope_deg_at(xx, y).abs() <= self.cfg.tank_slope && level.col_at(xx).gtype != '█' && !level.block(xx, level.ground_at(xx, y) - 10.0);
         let mut a = x;
         while a > x - 260.0 && ok(a - 4.0) && (level.ground_at(a - 4.0, y) - level.ground_at(a, y)).abs() < 3.0 {
             a -= 4.0;
@@ -3959,7 +3980,8 @@ impl Game {
             let nose = vec2(x, y + 4.0);
             let mut boom = level.solid(nose.x, nose.y) || y > self.cam_y + SCREEN_H;
             if !boom {
-                boom = self.enemies.iter().any(|e| !e.dead && e.kind != Kind::Rock && e.contains(nose, 2.0));
+                boom = self.enemies.iter().any(|e| !e.dead && e.kind != Kind::Rock && e.contains(nose, 2.0))
+                    || self.panels.iter().any(|pn| !pn.dead && vec2(pn.x, pn.y).distance(nose) < 14.0);
             }
             if boom {
                 self.bombs[bi].dead = true;
@@ -3967,6 +3989,13 @@ impl Game {
                 self.fx.flash(x, y, 40.0, 0.3, Color::new(1.0, 0.7, 0.3, 0.9));
                 self.fx.sparks(x, y, 8, 200.0, Color::new(1.0, 0.8, 0.4, 1.0));
                 self.sfx_queue.push(("bomb-hit", 0.7));
+                // solar panels in reach break
+                for pn in self.panels.iter_mut().filter(|pn| !pn.dead && vec2(pn.x, pn.y).distance(vec2(x, y)) < 34.0) {
+                    pn.dead = true;
+                    self.fx.explode(pn.x, pn.y, 0.7);
+                    self.fx.sparks(pn.x, pn.y, 10, 220.0, Color::new(0.6, 0.85, 1.0, 1.0));
+                    self.players[owner].score += PANEL_SCORE;
+                }
                 // blast radius: kills ground and air targets touching it
                 for k in 0..self.enemies.len() {
                     let e = &self.enemies[k];
@@ -4295,10 +4324,11 @@ impl Game {
             sheet.draw(0, f, x, g - h / 2.0 + 1.0, 1.0, 0.0, false, WHITE);
         }
         // solar panels (level 4)
-        for pn in self.panels.iter().filter(|p| p.x > self.cam_x - 60.0 && p.x < self.cam_x + SCREEN_W + 60.0) {
+        for pn in self.panels.iter().filter(|p| !p.dead && p.x > self.cam_x - 60.0 && p.x < self.cam_x + SCREEN_W + 60.0) {
             let f = if pn.lit > 0.0 { 4 } else { ((t * 3.0 + pn.x * 0.01) as usize) % 4 };
-            let y = if pn.roof { pn.y - 2.0 } else { pn.y + 2.0 };
-            sp.solar[pn.roof as usize].draw(0, f, pn.x, y, 1.0, 0.0, false, WHITE);
+            // sheet rows 0-8: slopes of 0-160 degrees in steps of 20; row 9: 45 degrees
+            let row = if pn.slope == 45.0 { 9 } else { (pn.slope / 20.0) as usize };
+            sp.solar[pn.roof as usize].draw(row, f, pn.x, pn.y, 1.0, 0.0, false, WHITE);
         }
         // enemies
         for e in &self.enemies {
@@ -4977,6 +5007,18 @@ fn ray_box(o: Vec2, d: Vec2, c: Vec2, h: Vec2) -> Option<f32> {
         far = far.min(a.max(b));
     }
     (near <= far).then_some(near)
+}
+
+/// How far along the ray from `o` (direction `d`) it crosses the line from `c - arm` to
+/// `c + arm`, if it does.
+fn ray_line(o: Vec2, d: Vec2, c: Vec2, arm: Vec2) -> Option<f32> {
+    let across = d.perp_dot(arm);
+    if across.abs() < 1e-4 {
+        return None; // side on
+    }
+    let s = (c - o).perp_dot(arm) / across;
+    let u = (c - o).perp_dot(d) / across;
+    (s > 0.01 && u.abs() <= 1.0).then_some(s)
 }
 
 /// Segment (a, b) against an axis-aligned box (centre c, half size h).

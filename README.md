@@ -67,7 +67,7 @@ The title logo is the chrome style; set `title.logo` to `sunset` in tuning.json 
 
 **Linux packages:** `packing/` builds an Arch package and an RPM, both with a menu entry and the Android icon. Run `makepkg -si` in `packing/arch`, or see the top of `packing/rpm/twin-karumba.spec`. The version is in `Cargo.toml`, `packing/arch/PKGBUILD` and the spec: change all three together (the GitHub build checks they match).
 
-**Level 4:** the briefing asks if you want your laser angled, up to 15° up or down (up / down keys, fire to take off; each player sets their own, and it only lasts for level 4). Solar panels turn the laser 90°, again and again under a roof. In the level file `/` is a panel on the ground and `\` one under a roof; the header's `shield: gallium` and `laser_adjust: 15` switch on the stronger shield and the choice.
+**Level 4:** the briefing asks if you want your laser angled, up to 35° up or down (up / down keys, fire to take off; each player sets their own, and it only lasts for level 4). Solar panels are mirrors for the laser, and bombs break them. In the level file `/` is a panel at 45° on the ground, `\` the same under a roof, and the digits 0 to 8 are panels with a slope of 20° each (they hang when the tile above is solid); the header's `shield: gallium` and `laser_adjust: 35` switch on the stronger shield and the choice.
 
 Test switches for it: `TK_LEVEL=4`, `TK_LASER_ANGLE=-10` (minus is up), `TK_AUTOPILOT=low` (skims the ground with the laser on) and `TK_STEPS=50` (plays 50 steps per drawn frame).
 

@@ -5,12 +5,14 @@
 - Back in the heli for 8 stages: the front line, rocket fields, the enemy airfield, the
   solar farm, the mirror works, whirler country, the shipyard and the run home. Far more
   flyers and rockets than before, and no boss.
-- **Solar panels are mirrors.** Your laser turns 90° off them, and under a roof it can
-  bounce from panel to panel to reach what you can't hit directly.
+- **Solar panels are mirrors.** They stand at every angle, alone or in farms of touching
+  panels, and your laser bounces from one to the next. Bombs break them.
+- **Hiding places.** Guns in bunkers and on shelves have a roof between you and them: only a
+  laser shot off the mirrors gets there.
 - **The gallium shield.** The gallium from level 3 makes your shield twice as strong, in a
   new colour (emerald for player 1, amber for player 2). When it breaks, the blast clears
   the enemies and shots around you.
-- **Laser angle.** Before take-off Commander Rhee offers to angle your laser, up to 15° up
+- **Laser angle.** Before take-off Commander Rhee offers to angle your laser, up to 35° up
   or down. It lasts for level 4 only, and in level 4 a new ship always has the laser.
 - New music, "Solar Run", with a different lead instrument in each stage.
 - Linux packages for Arch and for RPM distributions (Fedora, OpenMandriva, openSUSE), with a
