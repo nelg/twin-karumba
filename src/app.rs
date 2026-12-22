@@ -602,7 +602,9 @@ async fn main() {
         let (mx, my) = mouse_position();
         let mouse_art = vec2((mx - ox) / scale_x, (my - oy) / scale_y);
         let to_art = |p: Vec2| vec2((p.x - ox) / scale_x, (p.y - oy) / scale_y);
-        tc.update(&to_art, matches!(&screen, Screen::Play { paused: false, .. }), dt);
+        // (no FIRE / BOMB / steering in a briefing: its own buttons sit in the same corner)
+        let flying = matches!(&screen, Screen::Play { paused: false, game, .. } if !matches!(game.phase, Phase::Briefing(_)));
+        tc.update(&to_art, flying, dt);
         // Android's Back button: pauses the game (again: back to the title)
         let back = is_key_pressed(KeyCode::Back);
         // Android: coming back from the background pauses the game
