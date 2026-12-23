@@ -313,7 +313,7 @@
  },
  "hall": {
   "_note": "the online hall of fame. url: the service in hall/ (empty = not offered in the game); page: its page on the website",
-  "url": "https://twin-karumba-hall.glen-ogilvie3276.workers.dev",
+  "url": "https://karumba-hall.elm.nz",
   "page": "https://nelg.github.io/twin-karumba/hall.html"
  },
  "title": {
