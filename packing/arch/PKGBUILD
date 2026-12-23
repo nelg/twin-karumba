@@ -15,7 +15,8 @@ license=('LicenseRef-Twin-Karumba-Beta')
 depends=('glibc' 'gcc-libs' 'libx11' 'libxi' 'libxkbcommon' 'libglvnd' 'libpulse' 'hicolor-icon-theme')
 optdepends=('alsa-lib: sound without PulseAudio or PipeWire')
 makedepends=('git' 'cargo')
-options=('!debug')
+# no lto: the C code in the HTTPS library can't be linked into a Rust program with it
+options=('!debug' '!lto')
 source=("git+$url.git#tag=v$pkgver")
 sha256sums=('SKIP')
 
