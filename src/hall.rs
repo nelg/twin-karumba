@@ -6,7 +6,7 @@
 use crate::hud::{GALLIUM, player_color};
 use crate::level::{SCREEN_H, SCREEN_W};
 use crate::pixel::draw_text_px_centered;
-use crate::run::Run;
+use crate::run::{Medal, Run};
 use crate::touch::Pad;
 use macroquad::prelude::*;
 use serde_json::Value;
@@ -121,6 +121,9 @@ enum Step {
 /// After the winner screen: would you like to be in the hall of fame?
 pub struct Publish {
     pub run: Run,
+    /// what goes in: this run, or the best run of each level (then `joined`)
+    entry: Run,
+    joined: bool,
     file: Vec<u8>,
     pub names: Vec<String>,
     step: Step,
@@ -143,10 +146,21 @@ pub fn pads() -> [Pad; 2] {
 }
 
 impl Publish {
-    pub fn new(run: Run, file: Vec<u8>, name: Option<String>) -> Publish {
+    /// `file`: the recording. A run from a level code is only part of the game: then the
+    /// best run of each level goes in, if they are all on this device. If not, it goes in
+    /// without a recording.
+    pub fn new(run: Run, mut file: Vec<u8>, levels: usize, name: Option<String>) -> Publish {
+        let mut entry = run.clone();
+        let mut joined = false;
+        if !run.full() {
+            file.clear();
+            if let Some((r, f)) = crate::history::whole_game(levels).and_then(|p| crate::history::join(&p, run.touch)) {
+                (entry, file, joined) = (r, f, true);
+            }
+        }
         let mut names = vec![String::new(); run.scores.len().max(1)];
         names[0] = name.unwrap_or_default();
-        Publish { run, file, names, step: Step::Name(0), t: 0.0 }
+        Publish { run, entry, joined, file, names, step: Step::Name(0), t: 0.0 }
     }
 
     pub fn typing(&self) -> bool {
@@ -216,10 +230,16 @@ impl Publish {
     }
 
     fn send(&mut self, hall: &Hall) {
-        let mut a = format!("{}/runs?name={}&deaths={}&left={}", hall.url, escape(&self.names[0]), self.run.deaths, self.run.left);
-        a += &format!("&score={}", self.run.scores.first().map_or(0, |s| s.1));
-        if let (Some(name), Some(s)) = (self.names.get(1), self.run.scores.get(1)) {
-            a += &format!("&name2={}&score2={}", escape(name), s.1);
+        let mut a = format!("{}/runs?name={}&deaths={}&left={}", hall.url, escape(&self.names[0]), self.entry.deaths, self.entry.left);
+        a += &format!("&score={}", self.entry.scores.first().map_or(0, |s| s.1));
+        if let Some(s) = self.entry.scores.get(1) {
+            a += &format!("&score2={}", s.1);
+        }
+        if let Some(name) = self.names.get(1) {
+            a += &format!("&name2={}", escape(name));
+        }
+        if self.file.is_empty() {
+            a += &format!("&version={}&secs={}&platform={}", env!("CARGO_PKG_VERSION"), self.run.secs.round() as u32, self.run.platform().to_lowercase());
         }
         self.step = Step::Sending(Upload::start(a, self.file.clone()));
     }
@@ -230,6 +250,11 @@ impl Publish {
         let (gold, soft) = (Color::new(1.0, 0.85, 0.3, 1.0), Color::new(0.8, 0.85, 1.0, 1.0));
         draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.02, 0.01, 0.06, 0.72));
         draw_text_px_centered("HALL OF FAME", cx, 84.0, 6.0, gold, sh);
+        // test runs have none, and go in as bronze
+        let medal = self.run.medal().unwrap_or(Medal::Bronze);
+        for side in [-1.0, 1.0] {
+            medal.draw(cx + side * 190.0, 106.0, 17.0);
+        }
         let (yes, no) = match &self.step {
             Step::Name(k) => {
                 let col = player_color(*k);
@@ -243,8 +268,18 @@ impl Publish {
                 let name = &self.names[*k];
                 let cursor = ((clock * 3.0) as i32) % 2 == 0 && name.len() < crate::scores::MAX_NAME;
                 draw_text_px_centered(&format!("{name}{}", if cursor { "_" } else { "" }), cx, 208.0, 5.0, WHITE, None);
-                draw_text_px_centered("YOUR NAME, RESULTS AND THE RECORDING OF THIS RUN WILL BE PUBLIC ON THE WEBSITE.", cx, 268.0, 1.0, soft, None);
-                draw_text_px_centered("THE RECORDING IS WHAT YOU PRESSED, NOT YOUR SCREEN OR SOUND.", cx, 282.0, 1.0, soft, None);
+                let [a, b] = if self.joined {
+                    let points: i32 = self.entry.scores.iter().map(|s| s.1).sum();
+                    let best = format!("YOUR BEST RUN OF EACH LEVEL GOES IN: {points} POINTS");
+                    draw_text_px_centered(&best, cx, 152.0, 1.0, medal.color(), None);
+                    ["YOUR NAME, RESULTS AND THE RECORDINGS OF THOSE LEVELS WILL BE PUBLIC ON THE WEBSITE.", "THE RECORDING IS WHAT YOU PRESSED, NOT YOUR SCREEN OR SOUND."]
+                } else if self.file.is_empty() {
+                    ["YOUR NAME AND RESULTS WILL BE PUBLIC ON THE WEBSITE.", "NO RECORDING GOES IN: THIS DEVICE DOESN'T HAVE A FINISHED RUN OF EVERY LEVEL."]
+                } else {
+                    ["YOUR NAME, RESULTS AND THE RECORDING OF THIS RUN WILL BE PUBLIC ON THE WEBSITE.", "THE RECORDING IS WHAT YOU PRESSED, NOT YOUR SCREEN OR SOUND."]
+                };
+                draw_text_px_centered(a, cx, 268.0, 1.0, soft, None);
+                draw_text_px_centered(b, cx, 282.0, 1.0, soft, None);
                 ("PUBLISH", "NO THANKS")
             }
             Step::Sending(_) => {
@@ -253,7 +288,7 @@ impl Publish {
                 return;
             }
             Step::Placed(_) => {
-                draw_text_px_centered("YOU ARE IN!", cx, 176.0, 5.0, GALLIUM[0], sh);
+                draw_text_px_centered(&format!("YOU ARE IN, WITH {}!", medal.name()), cx, 176.0, 5.0, medal.color(), sh);
                 draw_text_px_centered("ADD YOUR COUNTRY, A SOCIAL NAME OR A VIDEO,", cx, 236.0, 2.0, WHITE, sh);
                 draw_text_px_centered("AND SHARE THE LINK TO YOUR RUN, ON YOUR PAGE.", cx, 258.0, 2.0, WHITE, sh);
                 ("OPEN MY PAGE", "DONE")

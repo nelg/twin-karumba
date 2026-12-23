@@ -40,27 +40,76 @@ impl Run {
         !self.code && !self.skipped
     }
 
+    pub fn medal(&self) -> Option<Medal> {
+        match self {
+            r if r.skipped => None,
+            r if r.code => Some(Medal::Bronze),
+            r if r.deaths > 0 || r.left > 0 => Some(Medal::Silver),
+            _ => Some(Medal::Gold),
+        }
+    }
+
     pub fn platform(&self) -> &'static str {
         if self.touch { "MOBILE" } else { "PC" }
     }
 }
 
+/// Gold: the whole game with no level code, no ships lost and no pilot left behind.
+/// Silver: the whole game with no level code. Bronze: got to the end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Medal {
+    Gold,
+    Silver,
+    Bronze,
+}
+
+impl Medal {
+    pub fn name(self) -> &'static str {
+        ["GOLD", "SILVER", "BRONZE"][self as usize]
+    }
+
+    pub fn color(self) -> Color {
+        [Color::new(1.0, 0.82, 0.25, 1.0), Color::new(0.8, 0.85, 0.95, 1.0), Color::new(0.88, 0.55, 0.3, 1.0)][self as usize]
+    }
+
+    /// On its ribbon, `r`: how big the disc is.
+    pub fn draw(self, x: f32, y: f32, r: f32) {
+        let c = self.color();
+        let shade = |k: f32| Color::new(c.r * k, c.g * k, c.b * k, 1.0);
+        for (side, blue) in [(-1.0, 0.75), (1.0, 0.55)] {
+            let (a, b) = (vec2(x + side * r * 0.95, y - r * 2.0), vec2(x + side * r * 0.3, y - r * 2.0));
+            let (d, e) = (vec2(x - side * r * 0.25, y - r * 0.5), vec2(x + side * r * 0.45, y - r * 0.5));
+            draw_triangle(a, b, d, Color::new(0.2, 0.3, blue, 1.0));
+            draw_triangle(a, d, e, Color::new(0.2, 0.3, blue, 1.0));
+        }
+        draw_circle(x, y, r, shade(0.6));
+        draw_circle(x, y, r * 0.86, c);
+        draw_circle(x, y, r * 0.7, shade(0.8));
+        star_in(x, y, r * 0.55, 0.0, shade(1.0), Color::new((c.r + 1.0) / 2.0, (c.g + 1.0) / 2.0, (c.b + 1.0) / 2.0, 1.0));
+    }
+}
+
+/// The corners of a five-pointed star.
+fn star_corner(x: f32, y: f32, r: f32, spin: f32, k: usize) -> Vec2 {
+    let a = spin - std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+    let q = if k % 2 == 0 { r } else { r * 0.45 };
+    vec2(x + q * a.dcos(), y + q * a.dsin())
+}
+
+fn star_in(x: f32, y: f32, r: f32, spin: f32, dark: Color, light: Color) {
+    for k in 0..10 {
+        draw_triangle(vec2(x, y), star_corner(x, y, r, spin, k), star_corner(x, y, r, spin, k + 1), if k % 2 == 0 { dark } else { light });
+    }
+}
+
 /// A five-pointed star (`on`: gold, else an empty outline).
 fn star(x: f32, y: f32, r: f32, on: bool, spin: f32) {
-    let at = |k: usize| {
-        let a = spin - std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
-        let q = if k % 2 == 0 { r } else { r * 0.45 };
-        vec2(x + q * a.dcos(), y + q * a.dsin())
-    };
-    let gold = Color::new(1.0, 0.82, 0.25, 1.0);
+    if on {
+        return star_in(x, y, r, spin, Color::new(1.0, 0.82, 0.25, 1.0), Color::new(1.0, 0.93, 0.6, 1.0));
+    }
     for k in 0..10 {
-        let (a, b) = (at(k), at(k + 1));
-        if on {
-            let c = if k % 2 == 0 { gold } else { Color::new(1.0, 0.93, 0.6, 1.0) };
-            draw_triangle(vec2(x, y), a, b, c);
-        } else {
-            draw_line(a.x, a.y, b.x, b.y, 1.5, Color::new(0.45, 0.45, 0.6, 1.0));
-        }
+        let (a, b) = (star_corner(x, y, r, spin, k), star_corner(x, y, r, spin, k + 1));
+        draw_line(a.x, a.y, b.x, b.y, 1.5, Color::new(0.45, 0.45, 0.6, 1.0));
     }
 }
 
@@ -106,7 +155,7 @@ pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
         sp.shield_gallium[i].draw(0, ((t * 12.0) as usize) % 4, x, y, scale, 0.0, false, Color::new(1.0, 1.0, 1.0, 0.8));
     }
 
-    // how it was flown: three stars to win
+    // how it was flown: these three decide the medal
     let rows = [
         ("NO LEVEL CODES", run.full(), if run.code { "STARTED FROM A LEVEL CODE".into() } else if run.skipped { "SKIPPED AHEAD".into() } else { "FLOWN FROM LEVEL 1 TO THE END".to_string() }),
         ("NO SHIPS LOST", run.deaths == 0, match run.deaths { 0 => "NOT A SCRATCH".into(), 1 => "1 SHIP LOST".into(), d => format!("{d} SHIPS LOST") }),
@@ -125,6 +174,19 @@ pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
         draw_text_px_centered(what, x + w / 2.0, y + 76.0, 2.0, if *won { gold } else { Color::new(0.7, 0.7, 0.8, 1.0) }, sh);
         draw_text_px_centered(note, x + w / 2.0, y + 98.0, 1.0, WHITE, None);
     }
+    if let Some(m) = run.medal().filter(|_| t > 3.4) {
+        let x = cx - 294.0;
+        // it drops in with a small bounce
+        let drop = (1.0 - ((t - 3.4) / 0.35).min(1.0)).powi(2) * 40.0;
+        m.draw(x, 452.0 - drop, 24.0);
+        draw_text_px_centered(&format!("{} MEDAL", m.name()), x, 488.0, 3.0, m.color(), sh);
+        let next = match m {
+            Medal::Gold => "A PERFECT RUN",
+            Medal::Silver => "FOR GOLD: LOSE NO SHIPS, LEAVE NO PILOT BEHIND",
+            Medal::Bronze => "FOR SILVER: START FROM LEVEL 1, WITHOUT A CODE",
+        };
+        draw_text_px_centered(next, x, 510.0, 1.0, WHITE, None);
+    }
     if t > 3.4 {
         let mut y = 402.0;
         for &(id, score) in &run.scores {
@@ -138,5 +200,20 @@ pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
         if ((t * 2.0) as i32) % 2 == 0 {
             draw_text_px_centered(if watched { "END OF THE RECORDING  PRESS FIRE" } else { "PRESS FIRE" }, cx, 498.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn medals() {
+        let run = Run::default();
+        assert_eq!(run.medal(), Some(Medal::Gold));
+        assert_eq!(Run { deaths: 1, ..run.clone() }.medal(), Some(Medal::Silver));
+        assert_eq!(Run { left: 1, ..run.clone() }.medal(), Some(Medal::Silver));
+        assert_eq!(Run { code: true, ..run.clone() }.medal(), Some(Medal::Bronze));
+        assert_eq!(Run { skipped: true, ..run }.medal(), None);
     }
 }

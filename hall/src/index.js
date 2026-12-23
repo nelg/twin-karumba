@@ -3,10 +3,16 @@
 //   GET    /runs                 everyone in the hall, best first (JSON)
 //   GET    /runs/<id>            one of them
 //   GET    /runs/<id>/recording  the recording, for ?replay= on the play page
-//   POST   /runs?name=...        a finished run: the recording is the body. Answers
-//                                { id, key }: the key lets its owner change the entry
+//   POST   /runs?name=...        a finished run. The body is the recording (or empty, for
+//                                a run from a level code). Answers { id, key }: the key
+//                                lets its owner change the entry
 //   PATCH  /runs/<id>            its owner adds a country, social name or video (JSON)
 //   DELETE /runs/<id>            its owner takes it down; so can the admin key
+//
+// Medals: gold is the whole game with no level code, no ships lost and no pilot left
+// behind, silver the whole game with no level code, bronze everyone else who got to the
+// end. A bronze recording is the player's best run of each level, joined by the game. If
+// the player's device doesn't have them all, the entry has no recording.
 //
 // What the server can see in the recording (levels, touch, two players, time) it takes
 // from there. Score, ships lost and pilots left behind are what the game says; the
@@ -19,6 +25,12 @@ const MAX_FILE = 1_500_000; // a D1 row holds 2 MB
 const PER_PERSON = 20; // runs a day from one address
 const PER_DAY = 400; // from everyone
 const MAX_NAME = 10;
+
+// where a player's video may be: these sites and their subdomains
+const VIDEO_SITES = [
+    "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "fb.watch", "x.com", "twitter.com",
+    "twitch.tv", "vimeo.com", "reddit.com", "redd.it", "bsky.app", "threads.net", "threads.com", "dailymotion.com",
+];
 
 const SOCIAL = ["youtube", "tiktok", "instagram", "x", "twitch", "facebook", "github"];
 
@@ -82,6 +94,28 @@ function number(params, name, most) {
     return n;
 }
 
+/// The address of a video on one of the known sites, tidied up, or null.
+function video_address(text) {
+    let url;
+    try {
+        url = new URL(text);
+    } catch {
+        return null;
+    }
+    const known = VIDEO_SITES.some((site) => url.hostname == site || url.hostname.endsWith("." + site));
+    const plain = url.protocol == "https:" && !url.username && !url.password && !url.port;
+    return known && plain && url.pathname.length > 1 && url.href.length <= 300 ? url.href : null;
+}
+
+/// What the game says about a run that has no recording.
+function told(params) {
+    const version = params.get("version") ?? "";
+    if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(version)) {
+        throw new Refused(400, "bad version");
+    }
+    return { version, two: params.has("name2"), touch: params.get("platform") == "mobile", secs: number(params, "secs", 999_999) };
+}
+
 /// A few runs a day per address. Addresses aren't kept: only a hash that changes every day.
 async function count_sent(env, request) {
     const day = new Date().toISOString().slice(0, 10);
@@ -106,11 +140,10 @@ async function post_run(request, env, params) {
     if (file.length > MAX_FILE) {
         throw new Refused(413, "the recording is too big");
     }
-    const run = await read_recording(file);
-    const first = run.levels[0];
-    const in_order = run.levels.every((level, i) => level == first + i);
-    if (!in_order || run.levels.at(-1) != LAST_LEVEL) {
-        throw new Refused(400, "only whole runs to the end of the last level get in");
+    const recorded = file.length > 0;
+    const run = recorded ? await read_recording(file) : told(params);
+    if (recorded && !(run.levels.length == LAST_LEVEL && run.levels.every((level, i) => level == i + 1))) {
+        throw new Refused(400, "a recording has to be the whole game, from level 1 to the end");
     }
     const id = random(8);
     const key = random(24);
@@ -118,14 +151,14 @@ async function post_run(request, env, params) {
         id,
         at: Math.floor(Date.now() / 1000),
         key_hash: await sha256(key),
-        file_hash: await sha256(file),
+        file_hash: recorded ? await sha256(file) : `none ${id}`,
         version: run.version,
         name: clean_name(params.get("name")) || "PILOT",
         name2: run.two ? clean_name(params.get("name2")) || "PLAYER 2" : null,
         score: number(params, "score", 99_999_999),
         score2: run.two ? number(params, "score2", 99_999_999) : null,
         secs: run.secs,
-        codes: first == 1 ? 0 : 1,
+        codes: recorded && run.one_go ? 0 : 1,
         deaths: number(params, "deaths", 9999),
         left_behind: number(params, "left", 99),
         platform: run.touch ? "mobile" : "pc",
@@ -134,7 +167,7 @@ async function post_run(request, env, params) {
     try {
         await env.DB.batch([
             env.DB.prepare(`INSERT INTO runs (${names.join(", ")}) VALUES (${names.map((_, i) => "?" + (i + 1)).join(", ")})`).bind(...Object.values(entry)),
-            env.DB.prepare("INSERT INTO recordings (id, data) VALUES (?1, ?2)").bind(id, file.buffer),
+            ...(recorded ? [env.DB.prepare("INSERT INTO recordings (id, data) VALUES (?1, ?2)").bind(id, file.buffer)] : []),
         ]);
     } catch (e) {
         if (String(e).includes("UNIQUE")) {
@@ -145,7 +178,7 @@ async function post_run(request, env, params) {
     return json({ id, key }, 201);
 }
 
-const SHOWN = "id, at, version, name, name2, score, score2, secs, codes, deaths, left_behind, platform, country, social, handle, video";
+const SHOWN = "id, at, version, name, name2, score, score2, secs, codes, deaths, left_behind, platform, country, social, handle, video, EXISTS (SELECT 1 FROM recordings WHERE recordings.id = runs.id) AS recorded";
 
 async function may_change(request, env, id, admin_too) {
     const key = (request.headers.get("Authorization") ?? "").replace(/^Bearer /, "");
@@ -171,7 +204,7 @@ async function patch_run(request, env, id) {
     if (ask === null || typeof ask != "object") {
         throw new Refused(400, "expected JSON");
     }
-    // empty clears it. Nothing here is a free link: the page builds the address itself.
+    // empty clears it. Links only go to the sites on the lists above.
     const field = (name, rule, what) => {
         const value = String(ask[name] ?? "").trim();
         if (value != "" && !rule(value)) {
@@ -182,7 +215,7 @@ async function patch_run(request, env, id) {
     const country = field("country", (v) => /^[A-Z]{2}$/.test(v), "the country is a two letter code");
     const social = field("social", (v) => SOCIAL.includes(v), "that site isn't on the list");
     const handle = field("handle", (v) => /^[A-Za-z0-9._\-]{1,40}$/.test(v), "the profile name has letters, digits, . _ and - only");
-    const video = field("video", (v) => /^[A-Za-z0-9_\-]{11}$/.test(v), "that isn't a YouTube video");
+    const video = video_address(field("video", video_address, "the video has to be a https link on YouTube, TikTok, Instagram, Facebook, X, Twitch or another of the common sites") ?? "");
     if ((social === null) != (handle === null)) {
         throw new Refused(400, "pick the site and give your name on it");
     }
@@ -202,10 +235,10 @@ async function answer(request, env) {
             return post_run(request, env, url.searchParams);
         }
         if (method == "GET") {
-            // most stars first, then the score (the better of the two players)
+            // gold, silver, bronze, then the score (the better of the two players)
             const { results } = await env.DB.prepare(
                 `SELECT ${SHOWN} FROM runs
-                 ORDER BY (codes = 0) + (deaths = 0) + (left_behind = 0) DESC, MAX(score, COALESCE(score2, 0)) DESC, at LIMIT 500`,
+                 ORDER BY codes, (codes = 0 AND deaths = 0 AND left_behind = 0) DESC, MAX(score, COALESCE(score2, 0)) DESC, at LIMIT 500`,
             ).all();
             return json({ runs: results }, 200, { "Cache-Control": "public, max-age=30" });
         }

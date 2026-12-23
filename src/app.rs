@@ -7,6 +7,7 @@ mod det;
 mod fx;
 mod game;
 mod hall;
+mod history;
 mod hud;
 mod level;
 mod music;
@@ -863,7 +864,7 @@ async fn main() {
                         title_screen()
                     } else if hall.takes(run) {
                         while get_char_pressed().is_some() {} // forget keys typed while playing
-                        Screen::Publish(hall::Publish::new(run.clone(), rec.file(), auto_name(&tc).filter(|n| n != "PILOT")))
+                        Screen::Publish(hall::Publish::new(run.clone(), rec.file(), levels.len(), auto_name(&tc).filter(|n| n != "PILOT")))
                     } else {
                         after_game(&run.scores, &mut table, auto_name(&tc), String::new())
                     });
@@ -1050,6 +1051,11 @@ async fn main() {
                         Phase::Landing(_) if game.code_t > 8.0 || (game.code_t > 1.8 && fire_now) => {
                             run.add(game);
                             run.touch |= tc.enabled;
+                            if !run.skipped || hall.test {
+                                let two = game.players[1].joined;
+                                let piece = history::Piece { points: rec.points(game), two, deaths: game.deaths, left: game.pilots_left(), secs: game.time, file: rec.level_file() };
+                                history::keep(*lvl, &piece);
+                            }
                             if *lvl + 1 < levels.len() {
                                 let carry = [game.players[0].score, game.players[1].score];
                                 music.level = *lvl + 2;

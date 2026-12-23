@@ -11,13 +11,14 @@
   before you land the last canister.
 - Your laser points straight ahead again. A new ship has the laser and a full shield, as in
   level 4.
-- **Winner screen** with three stars to earn: no level codes, no ships lost, and no pilot
-  left behind (over the whole game).
+- **Winner screen** with a medal. Gold: the whole game with no level code, no ships lost and
+  no pilot left behind. Silver: the whole game with no level code. Bronze: you got to the end.
 - **Online hall of fame** for everyone who makes it to the end. After the winner screen you
-  can publish your run with your name, stars, score, time and platform. On the website you can
-  add your country, a social name and a YouTube video, and share the link.
+  can publish your run with your name, medal, score, time and platform. On the website you can
+  add your country, a social name and a link to your video, and share your medal.
 - **Watch any run.** Runs are recorded as they are played (the controls, not video), and play
-  back in the browser.
+  back in the browser. The game keeps your highest scoring run of each level, so a game
+  finished with level codes can be watched too.
 - Fixed: names typed on the high score board didn't work in the browser version.
 
 ## v0.4.0: Level 4, Deep in Enemy Territory

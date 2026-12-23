@@ -108,12 +108,12 @@ pub fn write_save(name: &str, text: &str) {
 /// In the browser a save file is an entry in the page's local storage.
 #[cfg(target_arch = "wasm32")]
 pub fn read_save(name: &str) -> Option<String> {
-    let mut buf = vec![0u8; 4096];
+    let mut buf = vec![0u8; 2 << 20]; // the recording of a level can be long
     let n = unsafe { js::tk_store_get(name.as_ptr(), name.len(), buf.as_mut_ptr(), buf.len()) };
     if n < 0 {
         return None;
     }
-    buf.truncate((n as usize).min(4096));
+    buf.truncate(n as usize);
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 

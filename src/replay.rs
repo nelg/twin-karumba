@@ -13,7 +13,7 @@
 //!
 //! The file: "TKR1", then deflate-packed bytes: version, then for each level played its
 //! number, start values and frames. A frame is one byte of flags, and only what changed
-//! since the frame before (see `Writer::frame`).
+//! since the frame before (see `Recorder::frame`).
 
 use crate::game::{Game, Input, Phase};
 use crate::level::Level;
@@ -122,6 +122,9 @@ fn put_i32(out: &mut Vec<u8>, v: i32) {
     out.extend(v.to_le_bytes());
 }
 
+// in the second byte of a level: 1 = two players, 2 = scores carried over, and
+const JOINED: u8 = 4; // from another run than the level before it (src/history.rs)
+
 // flags of a frame
 const F_TICKS: u8 = 1;
 const F_ACTS: u8 = 2;
@@ -139,6 +142,8 @@ pub struct Recorder {
     left: f32, // the part of the frame time that didn't fill a tick
     frames: u32,
     open: bool,
+    level_at: usize, // where this level begins in `bytes`
+    carry: [i32; 2], // the scores it began with
 }
 
 impl Recorder {
@@ -152,6 +157,8 @@ impl Recorder {
         } else {
             self.end();
         }
+        self.level_at = self.bytes.len();
+        self.carry = s.carry.unwrap_or_default();
         self.bytes.push(s.level as u8 + 1);
         self.bytes.push(s.two as u8 | (s.carry.is_some() as u8) << 1);
         put_i32(&mut self.bytes, s.hiscore);
@@ -226,14 +233,47 @@ impl Recorder {
 
     /// The recording so far, as a file.
     pub fn file(&self) -> Vec<u8> {
-        let mut raw = self.bytes.clone();
+        self.pack(self.bytes.clone())
+    }
+
+    /// A recording of only the level being played.
+    pub fn level_file(&self) -> Vec<u8> {
+        let head = 1 + self.bytes[0] as usize; // the version
+        self.pack([&self.bytes[..head], &self.bytes[self.level_at..]].concat())
+    }
+
+    fn pack(&self, mut raw: Vec<u8>) -> Vec<u8> {
         if self.open {
             raw.push(F_END);
         }
-        let mut out = MAGIC.to_vec();
-        out.extend(miniz_oxide::deflate::compress_to_vec(&raw, 8));
-        out
+        pack(&raw)
     }
+
+    /// What each player scored in this level alone.
+    pub fn points(&self, game: &Game) -> [i32; 2] {
+        [0, 1].map(|k| (game.players[k].score - self.carry[k]).max(0))
+    }
+}
+
+fn pack(raw: &[u8]) -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    out.extend(miniz_oxide::deflate::compress_to_vec(raw, 8));
+    out
+}
+
+/// Makes one recording out of recordings of single levels, each marked as joined.
+pub fn join(files: &[&[u8]]) -> Option<Vec<u8>> {
+    let mut raw = Vec::new();
+    for file in files {
+        let p = Playback::open(file).ok()?;
+        if raw.is_empty() {
+            raw.extend(&p.bytes[..p.at]);
+        }
+        let mut level = p.bytes[p.at..].to_vec();
+        *level.get_mut(1)? |= JOINED;
+        raw.extend(level);
+    }
+    Some(pack(&raw))
 }
 
 /// Reads a recording back, frame by frame.
@@ -355,6 +395,14 @@ impl Frame {
 
 /// Tests run at the same time but the game's random generator is shared by all of them,
 /// so any test that flies a game holds this while it does.
+#[cfg(test)]
+impl Playback {
+    /// Over a level that was never played, to the next one.
+    pub fn skip_level(&mut self) -> Option<()> {
+        (self.byte()? == F_END).then_some(())
+    }
+}
+
 #[cfg(test)]
 pub static ONE_GAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

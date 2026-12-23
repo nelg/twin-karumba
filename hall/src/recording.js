@@ -36,7 +36,8 @@ async function unpack(file) {
     return raw;
 }
 
-/// { version, levels: [1, 2, ...], two, touch, secs }
+/// { version, levels: [1, 2, ...], one_go, two, touch, secs }. `one_go`: the levels were
+/// played one after the other, and not joined from several runs
 export async function read_recording(file) {
     const raw = await unpack(file);
     let at = 0;
@@ -52,12 +53,14 @@ export async function read_recording(file) {
     if (!/^\d+\.\d+\.\d+$/.test(version)) {
         throw new BadRecording("the recording has no version");
     }
-    const run = { version, levels: [], two: false, touch: false, secs: 0 };
+    const run = { version, levels: [], one_go: true, two: false, touch: false, secs: 0 };
     let ticks_all = 0;
     while (at < raw.length) {
         run.levels.push(raw[need(1)]);
         const bits = raw[need(1)];
         run.two ||= (bits & 1) != 0;
+        // 4: joined from another run. In one go, every level after the first has scores (2)
+        run.one_go &&= !(bits & 4) && (run.levels.length == 1 || (bits & 2) != 0);
         need(4 + (bits & 2 ? 8 : 0) + 8); // high score, scores carried over, random seed
         let ticks = 0;
         for (; ;) {

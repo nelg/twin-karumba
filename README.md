@@ -75,7 +75,7 @@ Test switches for it: `TK_LEVEL=4`, `TK_LASER_ANGLE=-10` (minus is up), `TK_AUTO
 
 **Recordings:** `src/replay.rs` records the controls of every frame, and plays them back through the same code. `TK_RECORD=run.tkr` keeps the run when the game quits, and `TK_REPLAY=run.tkr` plays it (`?replay=run.tkr` in the browser); hold right to run it 4 times as fast. It only plays on the version that made it. To keep it exact, game code uses the sines in `src/det.rs`, and nothing that only draws may use macroquad's random numbers. A run made with test switches such as `TK_GOD` needs the same switches to play back.
 
-**Hall of fame:** after the winner screen, `src/hall.rs` offers to publish the run and its recording. The service, and how to put it online, is in [hall/](hall/README.md). Its address is `hall.url` in `assets/tuning.json`; while that's empty the game doesn't offer it.
+**Hall of fame:** after the winner screen, `src/hall.rs` offers to publish the run and its recording. The service, and how to put it online, is in [hall/](hall/README.md). The best finished run of each level is kept in `level1.run` to `level5.run` next to the high scores (`src/history.rs`), and joined into one recording when a run began from a level code. The service's address is `hall.url` in `assets/tuning.json`; while that's empty the game doesn't offer it.
 
 ## What's in
 
