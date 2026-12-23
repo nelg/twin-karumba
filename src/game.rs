@@ -211,6 +211,13 @@ impl Player {
         vec2(self.x + q.x * c - q.y * s, self.y + q.x * s + q.y * c)
     }
 
+    /// The Midge's gun, in the world: it turns with the ship.
+    pub fn nose_gun(&self) -> Vec2 {
+        let (s, c) = self.rot().dsin_cos();
+        let q = vec2(30.0 * self.face, 2.0);
+        vec2(self.x + q.x * c - q.y * s, self.y + q.x * s + q.y * c)
+    }
+
     /// Drawn rotation: the tilt is nose-down positive, mirrored when facing left.
     pub fn rot(&self) -> f32 {
         self.tilt.to_radians() * self.face
@@ -2070,10 +2077,13 @@ impl Game {
                 if midge {
                     // proton cannon: pull back fires up (25 degrees), push forward down (35); level,
                     // the bolt bends up to 5 degrees toward the nearest enemy ahead
-                    from = vec2(p.x + 30.0 * p.face, p.y + 2.0);
+                    // (in a dive or climb it fires where the nose points)
+                    from = p.nose_gun();
                     speed = cfg.bullet_speed * 1.15;
                     let push = aim_push;
-                    a = if push < -0.3 {
+                    a = if p.follow || diag {
+                        a
+                    } else if push < -0.3 {
                         -cfg.proton_up_deg.to_radians()
                     } else if push > 0.3 {
                         cfg.proton_down_deg.to_radians()

@@ -23,7 +23,7 @@ use macroquad::prelude::*;
 /// Add 1 when a change to the code or the tuning makes old recordings go wrong, and make
 /// `tests/all-levels.tkr` again (see the README). Players then lose the runs they kept for
 /// the hall of fame, so avoid it where you can.
-const RULES: u8 = 2;
+const RULES: u8 = 3;
 
 const MAGIC: &[u8; 4] = b"TKR1";
 /// Frame times are counted in these, so that 60, 120 and 144 Hz all come out whole.

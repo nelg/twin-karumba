@@ -18,6 +18,8 @@
   above you). On a diagonal, push forward and down (or up) to start a dive (or climb): it goes
   on when you let go, up and down move you within it, and pulling back ends it.
 - Fixed: the Midge could shoot up into the roof when it landed for a crate in a low tunnel.
+- Fixed: with its nose tilted, the Midge's bolts now leave its gun and go where it points, in
+  dives and climbs too.
 - Fighters no longer get stuck in a hill the scroll carries them into, and spinners go round
   buildings and rock walls instead of through them.
 - **Lives carry over** from level to level: spare ones are kept, lost ones aren't topped up. A

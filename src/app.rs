@@ -1669,5 +1669,21 @@ mod flyer_tests {
             }
             assert_eq!(g.players[0].follow, on, "keys {mx} {my}");
         }
+        // nose down in a dive, and nose up out of one: the bolts leave the gun, the way it points
+        for (dive, down) in [(true, 1.0), (false, -1.0)] {
+            g.bullets.clear();
+            g.players[0].fire_cd = 0.0;
+            g.players[0].tilt = 40.0 * down;
+            g.players[0].follow = dive;
+            let inp = Input { mx: 1.0, my: down, fire: true, ..Default::default() };
+            g.update(&level, [inp, Input::default()], 1.0 / 60.0);
+            let (p, b) = (&g.players[0], &g.bullets[0]);
+            assert_eq!(p.follow, dive);
+            let nose = p.nose_gun() - vec2(p.x, p.y);
+            let way = vec2(b.vx, b.vy).normalize();
+            let off = vec2(b.x, b.y) - p.nose_gun();
+            assert!((way.y.asin() - p.tilt.to_radians()).abs() < 0.05, "bolt {way} tilt {}", p.tilt);
+            assert!(nose.y * down > 15.0 && off.dot(vec2(-way.y, way.x)).abs() < 3.0, "gun {nose} bolt off by {off}");
+        }
     }
 }
