@@ -13,8 +13,12 @@
   level 4.
 - **Winner screen** with three stars to earn: no level codes, no ships lost, and no pilot
   left behind (over the whole game).
-- Runs are recorded as they are played (the controls, not video), and play back exactly
-  the same on a PC and in the browser.
+- **Online hall of fame** for everyone who makes it to the end. After the winner screen you
+  can publish your run with your name, stars, score, time and platform. On the website you can
+  add your country, a social name and a YouTube video, and share the link.
+- **Watch any run.** Runs are recorded as they are played (the controls, not video), and play
+  back in the browser.
+- Fixed: names typed on the high score board didn't work in the browser version.
 
 ## v0.4.0: Level 4, Deep in Enemy Territory
 

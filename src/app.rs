@@ -6,6 +6,7 @@ mod audio;
 mod det;
 mod fx;
 mod game;
+mod hall;
 mod hud;
 mod level;
 mod music;
@@ -133,6 +134,8 @@ enum Screen {
     Name { queue: Vec<(usize, i32)>, name: String, t: f32, marks: Vec<usize> },
     /// all levels done. `watched`: the end of a recording, not a game just played
     Winner { run: run::Run, t: f32, watched: bool },
+    /// after it: join the online hall of fame?
+    Publish(hall::Publish),
     /// the top-10 board; `marks` are the new entries to light up
     Board { t: f32, marks: Vec<usize> },
 }
@@ -169,9 +172,10 @@ fn watch_file(file: &[u8], cfg: &tuning::Cfg, levels: &[Level]) -> Result<(Watch
 }
 
 /// When the game is over: name entry for anyone on the board, else straight to the board.
+/// `typed`: a name already typed for the hall of fame.
 /// `auto_name`: no typing (a phone with no keyboard): scores go on the board under
 /// this name (player 2 as "PLAYER 2") and the name entry is skipped.
-fn after_game(scores: &[(usize, i32)], table: &mut scores::Table, auto_name: Option<String>) -> Screen {
+fn after_game(scores: &[(usize, i32)], table: &mut scores::Table, auto_name: Option<String>, typed: String) -> Screen {
     let mut queue: Vec<(usize, i32)> = scores.iter().copied().filter(|s| table.qualifies(s.1)).collect();
     queue.sort_by(|a, b| b.1.cmp(&a.1));
     if let Some(me) = auto_name {
@@ -191,7 +195,7 @@ fn after_game(scores: &[(usize, i32)], table: &mut scores::Table, auto_name: Opt
         return Screen::Board { t: 0.0, marks };
     }
     while get_char_pressed().is_some() {} // forget keys typed while playing
-    if queue.is_empty() { Screen::Board { t: 0.0, marks: Vec::new() } } else { Screen::Name { queue, name: String::new(), t: 0.0, marks: Vec::new() } }
+    if queue.is_empty() { Screen::Board { t: 0.0, marks: Vec::new() } } else { Screen::Name { queue, name: typed, t: 0.0, marks: Vec::new() } }
 }
 
 /// Is this Ctrl key held as a fire key? Never in the browser: Ctrl with a move key
@@ -577,11 +581,13 @@ async fn main() {
     let mut title_cam = 0.0f32;
     // the run being played is recorded; `watch`: a recording being played back instead
     let mut rec = replay::Recorder::default();
+    let hall = hall::Hall::new(&tuning);
     // how this game is being flown (test switches don't make a clean run)
     let test_run = ["TK_PLAY", "TK_START_SECTION", "TK_GALLIUM", "TK_LASER", "TK_LASER_ANGLE"].iter().any(|o| platform::option(o).is_some());
     let mut run = run::Run { skipped: test_run, ..Default::default() };
     let mut acts = 0u8; // what happens before the next frame (replay::LAUNCH ...)
     let mut watch: Option<Watch> = None;
+    let mut notice = (String::new(), 0.0f32); // a message on the title, and how long it stays
     let shake_rng = rand::RandGenerator::new(); // not the game's own random numbers
     let mut show = title::Show::new();
     let mut rotor: Option<u64> = None;
@@ -615,7 +621,10 @@ async fn main() {
                 watch = Some(w);
                 screen = s;
             }
-            Err(e) => platform::log(&format!("replay: {e}")),
+            Err(e) => {
+                platform::log(&format!("replay: {e}"));
+                notice = (e, 8.0);
+            }
         }
     }
     let fixed_dt = std::env::var("TK_FIXED_DT").is_ok();
@@ -635,7 +644,7 @@ async fn main() {
             terrain.clear(); // new land to bake
             last_lvl = lvl;
         }
-        let typing = matches!(screen, Screen::Name { .. });
+        let typing = matches!(screen, Screen::Name { .. }) || matches!(&screen, Screen::Publish(p) if p.typing());
 
         // ---------- global keys ----------
         // (in the browser F11 is the browser's own full screen, and the page handles Alt+Enter)
@@ -850,7 +859,36 @@ async fn main() {
                     || !tc.taps.is_empty()
                     || back;
                 if go && *t > 3.4 {
-                    next = Some(if *watched { title_screen() } else { after_game(&run.scores, &mut table, auto_name(&tc)) });
+                    next = Some(if *watched {
+                        title_screen()
+                    } else if hall.takes(run) {
+                        while get_char_pressed().is_some() {} // forget keys typed while playing
+                        Screen::Publish(hall::Publish::new(run.clone(), rec.file(), auto_name(&tc).filter(|n| n != "PILOT")))
+                    } else {
+                        after_game(&run.scores, &mut table, auto_name(&tc), String::new())
+                    });
+                }
+            }
+            Screen::Publish(p) => {
+                title_cam += 45.0 * dt;
+                let mut press = hall::Press {
+                    typed: std::iter::from_fn(get_char_pressed).collect(),
+                    delete: is_key_pressed(KeyCode::Backspace),
+                    yes: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
+                    no: is_key_pressed(KeyCode::Escape) || back,
+                    touch: tc.enabled,
+                };
+                if tc.enabled {
+                    let [yes, no] = hall::pads();
+                    press.yes |= yes.hit(&tc.taps);
+                    press.no |= no.hit(&tc.taps);
+                    // a tap anywhere else brings up the phone's keyboard
+                    if !tc.taps.is_empty() {
+                        macroquad::miniquad::window::show_keyboard(p.typing() && !press.yes && !press.no);
+                    }
+                }
+                if p.update(&hall, press, dt) {
+                    next = Some(after_game(&p.run.scores, &mut table, auto_name(&tc), p.names[0].clone()));
                 }
             }
             Screen::Board { t, .. } => {
@@ -1006,8 +1044,8 @@ async fn main() {
                         }
                     }
                     match game.phase {
-                        Phase::Clear(t) if t > 8.0 => next = Some(after_game(&game.scores(), &mut table, auto_name(&tc))),
-                        Phase::Over(t) if t > 4.0 => next = Some(after_game(&game.scores(), &mut table, auto_name(&tc))),
+                        Phase::Clear(t) if t > 8.0 => next = Some(after_game(&game.scores(), &mut table, auto_name(&tc), String::new())),
+                        Phase::Over(t) if t > 4.0 => next = Some(after_game(&game.scores(), &mut table, auto_name(&tc), String::new())),
                         // level 1 done: the code is showing; fire (or a few seconds) goes on to level 2
                         Phase::Landing(_) if game.code_t > 8.0 || (game.code_t > 1.8 && fire_now) => {
                             run.add(game);
@@ -1088,7 +1126,7 @@ async fn main() {
         terrain.draw_land_at(cam_snap, cam_y);
         match &screen {
             Screen::Play { game, .. } => game.draw_world(level, &sprites, &glow, &add),
-            Screen::Name { .. } | Screen::Board { .. } | Screen::Winner { .. } => {}
+            Screen::Name { .. } | Screen::Board { .. } | Screen::Winner { .. } | Screen::Publish(_) => {}
             Screen::Title { t, .. } => {
                 // fill under the lifted land, then the two KX-2s at work
                 // deep ground under the lifted land, darkening downwards
@@ -1123,6 +1161,9 @@ async fn main() {
                     }
                 }
                 game.draw_message();
+                if watch.is_some() {
+                    draw_text_px_centered("RECORDING    HOLD RIGHT: FASTER    P: PAUSE    ESC: STOP", SCREEN_W / 2.0, SCREEN_H - 14.0, 1.0, Color::new(1.0, 1.0, 0.7, 0.8), Some(BLACK));
+                }
                 if !*paused && matches!(game.phase, Phase::Playing) {
                     tc.draw(clock, game.midge);
                 }
@@ -1149,6 +1190,10 @@ async fn main() {
             }
             Screen::Title { sel, t, code, bad, start_level } => {
                 draw_title(*sel, *t, hiscore, &sprites, &logo, mouse_mode, crt_on, code, *bad, *start_level, &tc);
+                if notice.1 > 0.0 {
+                    notice.1 -= dt;
+                    draw_text_px_centered(&notice.0, SCREEN_W / 2.0, 252.0, 2.0, Color::new(1.0, 0.5, 0.4, 1.0), Some(BLACK));
+                }
                 if tc.enabled && !numpad {
                     draw_touch_buttons(*t); // on top of the key boxes
                     touch::draw_quit();
@@ -1174,6 +1219,7 @@ async fn main() {
                 }
             }
             Screen::Winner { run, t, watched } => run::draw_winner(run, &sprites, cfg.scale, *t, *watched),
+            Screen::Publish(p) => p.draw(tc.enabled && !tc.keyboard_seen, clock),
             Screen::Board { t, marks } => draw_board(&table, marks, *t),
         }
 

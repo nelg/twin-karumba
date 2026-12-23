@@ -267,6 +267,23 @@ jobs:
           path: dist/web
 
   # one release, made after all the builds, so the jobs don't race to create it
+  hall:
+    name: hall of fame service
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test it against a local copy
+        working-directory: hall
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          npx --yes wrangler@4 dev --port 8787 --var ADMIN_KEY:test > /tmp/wrangler.log 2>&1 &
+          for i in $(seq 60); do curl -sf http://localhost:8787/runs && break; sleep 2; done
+          node test.mjs http://localhost:8787 || { cat /tmp/wrangler.log; exit 1; }
+
   release:
     needs: [build, android, rpm, arch]
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/release'

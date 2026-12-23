@@ -3,3 +3,6 @@
 /hiscore.txt
 /dist
 hiscores.txt
+
+hall/.wrangler/
+hall/node_modules/

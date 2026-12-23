@@ -75,6 +75,8 @@ Test switches for it: `TK_LEVEL=4`, `TK_LASER_ANGLE=-10` (minus is up), `TK_AUTO
 
 **Recordings:** `src/replay.rs` records the controls of every frame, and plays them back through the same code. `TK_RECORD=run.tkr` keeps the run when the game quits, and `TK_REPLAY=run.tkr` plays it (`?replay=run.tkr` in the browser); hold right to run it 4 times as fast. It only plays on the version that made it. To keep it exact, game code uses the sines in `src/det.rs`, and nothing that only draws may use macroquad's random numbers. A run made with test switches such as `TK_GOD` needs the same switches to play back.
 
+**Hall of fame:** after the winner screen, `src/hall.rs` offers to publish the run and its recording. The service, and how to put it online, is in [hall/](hall/README.md). Its address is `hall.url` in `assets/tuning.json`; while that's empty the game doesn't offer it.
+
 ## What's in
 
 - **Level:** reads the shared ASCII file and smooths it like `level_render.py`. Meadows roll, rock slopes, while cliffs and metal keep hard edges. The `<` and `>` markers slow the scroll in the cave, and the section digits act as checkpoints.
@@ -170,6 +172,7 @@ In the browser build these go in the page address, e.g. `?play=1&god=1` (see *Pl
 | `TK_QUIT=10` | quit after 10 seconds |
 | `TK_RECORD=run.tkr` | keep the recording of the run when the game quits |
 | `TK_REPLAY=run.tkr` | play a recording |
+| `TK_HALL=http://localhost:8787` | publish to a hall of fame running on this computer, test runs too |
 | `TK_TOUCH=1` | touch controls on a desktop (left mouse button = finger) |
 | `TK_FILL=1` | stretch the picture to fill the window, as on phones |
 | `TK_TOUCH_FINGER=300,330` | with `TK_TOUCH`: hold a finger down there (art px) |

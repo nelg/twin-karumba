@@ -1,0 +1,289 @@
+//! Sending a finished run to the online hall of fame (the service is in `hall/`).
+//!
+//! The upload runs on its own thread (in the browser: as a fetch by the page), and the
+//! game asks now and then if there's an answer yet.
+
+use crate::hud::{GALLIUM, player_color};
+use crate::level::{SCREEN_H, SCREEN_W};
+use crate::pixel::draw_text_px_centered;
+use crate::run::Run;
+use crate::touch::Pad;
+use macroquad::prelude::*;
+use serde_json::Value;
+
+/// A place in the hall: its id, and the key that lets the player change the entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub id: String,
+    pub key: String,
+}
+
+/// An upload on its way.
+pub struct Upload {
+    #[cfg(not(target_arch = "wasm32"))]
+    answer: std::sync::mpsc::Receiver<(u16, String)>,
+}
+
+impl Upload {
+    /// `address`: the whole address, with the run's numbers in it. `file`: the recording.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start(address: String, file: Vec<u8>) -> Upload {
+        // Rust note: a channel hands the answer from the thread to the game loop
+        let (tx, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .timeout_global(Some(std::time::Duration::from_secs(60)))
+                .http_status_as_error(false)
+                .build()
+                .into();
+            let result = match agent.post(&address).header("Content-Type", "application/octet-stream").send(&file[..]) {
+                Ok(mut r) => (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default()),
+                Err(e) => {
+                    crate::platform::log(&format!("hall of fame: {e}"));
+                    (0, String::new())
+                }
+            };
+            let _ = tx.send(result);
+        });
+        Upload { answer }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn start(address: String, file: Vec<u8>) -> Upload {
+        unsafe { crate::platform::js::tk_hall_send(address.as_ptr(), address.len(), file.as_ptr(), file.len()) };
+        Upload {}
+    }
+
+    /// The hall's answer, once it's there.
+    pub fn poll(&mut self) -> Option<Result<Placed, String>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (status, text) = self.answer.try_recv().ok()?;
+        #[cfg(target_arch = "wasm32")]
+        let (status, text) = {
+            let mut out = [0u8; 2000];
+            let mut status = 0u32;
+            let n = unsafe { crate::platform::js::tk_hall_poll(&mut status, out.as_mut_ptr(), out.len()) };
+            if n < 0 {
+                return None;
+            }
+            (status as u16, String::from_utf8_lossy(&out[..n as usize]).into_owned())
+        };
+        Some(read_answer(status, &text))
+    }
+}
+
+fn read_answer(status: u16, text: &str) -> Result<Placed, String> {
+    if status == 0 {
+        return Err("CAN'T REACH THE HALL OF FAME".into());
+    }
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).map(|x| x.to_string());
+    match (get("id"), get("key")) {
+        (Some(id), Some(key)) if status == 201 => Ok(Placed { id, key }),
+        _ => Err(get("error").unwrap_or_else(|| format!("THE HALL ANSWERED {status}")).to_uppercase()),
+    }
+}
+
+/// Text as part of a web address.
+pub fn escape(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// The hall's addresses, from tuning.json (`hall.url` empty: there's no hall yet, and the
+/// game doesn't offer it).
+pub struct Hall {
+    pub url: String,
+    pub page: String,
+    /// test: TK_HALL points at a hall on this computer, and takes test runs too
+    pub test: bool,
+}
+
+impl Hall {
+    pub fn new(tuning: &crate::tuning::Tuning) -> Hall {
+        let local = crate::platform::option("TK_HALL").filter(|u| u.starts_with("http://localhost:"));
+        Hall { test: local.is_some(), url: local.unwrap_or_else(|| tuning.s("hall.url", "")), page: tuning.s("hall.page", "") }
+    }
+
+    /// May this run go in? (Runs with debug jumps or test switches don't.)
+    pub fn takes(&self, run: &Run) -> bool {
+        !self.url.is_empty() && (!run.skipped || self.test)
+    }
+}
+
+enum Step {
+    /// typing this player's name
+    Name(usize),
+    Sending(Upload),
+    Placed(Placed),
+    Failed(String),
+}
+
+/// After the winner screen: would you like to be in the hall of fame?
+pub struct Publish {
+    pub run: Run,
+    file: Vec<u8>,
+    pub names: Vec<String>,
+    step: Step,
+    t: f32,
+}
+
+/// What the player did on the publish screen this frame.
+pub struct Press {
+    pub typed: Vec<char>,
+    pub delete: bool,
+    pub yes: bool,
+    pub no: bool,
+    /// touch play: a phone doesn't have to type, no name is PILOT then
+    pub touch: bool,
+}
+
+/// The two buttons for touch play.
+pub fn pads() -> [Pad; 2] {
+    [Pad::new(SCREEN_W / 2.0 - 190.0, 316.0, 180.0, 44.0, ""), Pad::new(SCREEN_W / 2.0 + 10.0, 316.0, 180.0, 44.0, "")]
+}
+
+impl Publish {
+    pub fn new(run: Run, file: Vec<u8>, name: Option<String>) -> Publish {
+        let mut names = vec![String::new(); run.scores.len().max(1)];
+        names[0] = name.unwrap_or_default();
+        Publish { run, file, names, step: Step::Name(0), t: 0.0 }
+    }
+
+    pub fn typing(&self) -> bool {
+        matches!(self.step, Step::Name(_))
+    }
+
+    /// One frame. True when the player is finished here.
+    pub fn update(&mut self, hall: &Hall, press: Press, dt: f32) -> bool {
+        self.t += dt;
+        let ready = self.t > 0.3;
+        let (yes, no) = (press.yes && ready, press.no && ready);
+        match &mut self.step {
+            Step::Name(k) => {
+                let name = &mut self.names[*k];
+                for c in press.typed.iter().map(|c| c.to_ascii_uppercase()) {
+                    if (c.is_ascii_alphanumeric() || " -.".contains(c)) && name.len() < crate::scores::MAX_NAME {
+                        name.push(c);
+                    }
+                }
+                if press.delete {
+                    name.pop();
+                }
+                if no {
+                    return true;
+                }
+                if yes && press.touch && name.trim().is_empty() {
+                    *name = "PILOT".into();
+                }
+                if yes && !name.trim().is_empty() {
+                    self.t = 0.0;
+                    if *k + 1 < self.names.len() {
+                        *k += 1;
+                    } else {
+                        self.send(hall);
+                    }
+                }
+            }
+            Step::Sending(up) => {
+                if let Some(answer) = up.poll() {
+                    self.t = 0.0;
+                    self.step = match answer {
+                        Ok(p) => {
+                            crate::platform::log(&format!("hall of fame: run {}", p.id));
+                            Step::Placed(p)
+                        }
+                        Err(e) => Step::Failed(e),
+                    };
+                }
+            }
+            Step::Placed(p) => {
+                if yes {
+                    // the key goes after the #, which browsers don't send to the website
+                    crate::platform::open_page(&format!("{}?run={}#key={}", hall.page, p.id, p.key));
+                }
+                return yes || no;
+            }
+            Step::Failed(_) => {
+                if yes {
+                    self.t = 0.0;
+                    self.send(hall);
+                } else if no {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn send(&mut self, hall: &Hall) {
+        let mut a = format!("{}/runs?name={}&deaths={}&left={}", hall.url, escape(&self.names[0]), self.run.deaths, self.run.left);
+        a += &format!("&score={}", self.run.scores.first().map_or(0, |s| s.1));
+        if let (Some(name), Some(s)) = (self.names.get(1), self.run.scores.get(1)) {
+            a += &format!("&name2={}&score2={}", escape(name), s.1);
+        }
+        self.step = Step::Sending(Upload::start(a, self.file.clone()));
+    }
+
+    pub fn draw(&self, touch: bool, clock: f32) {
+        let cx = SCREEN_W / 2.0;
+        let sh = Some(Color::new(0.05, 0.03, 0.12, 1.0));
+        let (gold, soft) = (Color::new(1.0, 0.85, 0.3, 1.0), Color::new(0.8, 0.85, 1.0, 1.0));
+        draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.02, 0.01, 0.06, 0.72));
+        draw_text_px_centered("HALL OF FAME", cx, 84.0, 6.0, gold, sh);
+        let (yes, no) = match &self.step {
+            Step::Name(k) => {
+                let col = player_color(*k);
+                let who = if self.names.len() > 1 { format!("PLAYER {}, TYPE YOUR NAME", k + 1) } else { "TYPE YOUR NAME TO JOIN EVERYONE WHO MADE IT TO THE END".into() };
+                draw_text_px_centered(&who, cx, 168.0, 2.0, WHITE, sh);
+                if touch {
+                    draw_text_px_centered("TAP THE NAME TO CHANGE IT", cx, 186.0, 1.0, soft, None);
+                }
+                draw_rectangle(cx - 180.0, 200.0, 360.0, 44.0, Color::new(0.06, 0.05, 0.14, 0.95));
+                draw_rectangle_lines(cx - 180.0, 200.0, 360.0, 44.0, 2.0, col);
+                let name = &self.names[*k];
+                let cursor = ((clock * 3.0) as i32) % 2 == 0 && name.len() < crate::scores::MAX_NAME;
+                draw_text_px_centered(&format!("{name}{}", if cursor { "_" } else { "" }), cx, 208.0, 5.0, WHITE, None);
+                draw_text_px_centered("YOUR NAME, RESULTS AND THE RECORDING OF THIS RUN WILL BE PUBLIC ON THE WEBSITE.", cx, 268.0, 1.0, soft, None);
+                draw_text_px_centered("THE RECORDING IS WHAT YOU PRESSED, NOT YOUR SCREEN OR SOUND.", cx, 282.0, 1.0, soft, None);
+                ("PUBLISH", "NO THANKS")
+            }
+            Step::Sending(_) => {
+                let dots = ".".repeat(1 + (clock * 3.0) as usize % 3);
+                draw_text_px_centered(&format!("SENDING YOUR RUN{dots}"), cx, 210.0, 3.0, WHITE, sh);
+                return;
+            }
+            Step::Placed(_) => {
+                draw_text_px_centered("YOU ARE IN!", cx, 176.0, 5.0, GALLIUM[0], sh);
+                draw_text_px_centered("ADD YOUR COUNTRY, A SOCIAL NAME OR A VIDEO,", cx, 236.0, 2.0, WHITE, sh);
+                draw_text_px_centered("AND SHARE THE LINK TO YOUR RUN, ON YOUR PAGE.", cx, 258.0, 2.0, WHITE, sh);
+                ("OPEN MY PAGE", "DONE")
+            }
+            Step::Failed(why) => {
+                draw_text_px_centered("THAT DIDN'T WORK", cx, 180.0, 4.0, Color::new(1.0, 0.45, 0.4, 1.0), sh);
+                draw_text_px_centered(why, cx, 236.0, 2.0, WHITE, sh);
+                ("TRY AGAIN", "DONE")
+            }
+        };
+        if touch {
+            for (mut pad, (label, c)) in pads().into_iter().zip([(yes, GALLIUM[0]), (no, soft)]) {
+                pad.label = label.into();
+                pad.draw(c);
+            }
+        } else {
+            draw_text_px_centered(&format!("ENTER: {yes}      ESC: {no}"), cx, 330.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), sh);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers() {
+        assert_eq!(read_answer(201, r#"{"id":"a","key":"b"}"#), Ok(Placed { id: "a".into(), key: "b".into() }));
+        assert_eq!(read_answer(409, r#"{"error":"in already"}"#), Err("IN ALREADY".into()));
+        assert_eq!(read_answer(502, "<html>"), Err("THE HALL ANSWERED 502".into()));
+        assert_eq!(escape("A B&C"), "A%20B%26C");
+    }
+}

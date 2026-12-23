@@ -1,0 +1,10 @@
+// The online hall of fame: a Cloudflare Worker and its D1 database (both on the free plan).
+// `npx wrangler deploy` in this folder puts it online; see README.md.
+{
+    "name": "twin-karumba-hall",
+    "main": "src/index.js",
+    "compatibility_date": "2026-12-01",
+    // no database_id: wrangler makes the database on the first deploy and links it
+    "d1_databases": [{ "binding": "DB" }],
+    "observability": { "enabled": true }
+}

@@ -28,6 +28,10 @@ miniz_oxide = { version = "0.8", features = ["with-alloc"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.9.1"
 
+# Sends runs to the online hall of fame over HTTPS (in the browser the page does it)
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = "3"
+
 # Windows and macOS sound output (WASAPI / CoreAudio). Android uses AAudio (below);
 # the browser build (wasm32) plays through Web Audio (see web/twin-karumba.js).
 [target.'cfg(not(any(target_os = "linux", target_os = "android", target_arch = "wasm32")))'.dependencies]

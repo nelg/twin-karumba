@@ -175,8 +175,11 @@ impl Recorder {
     /// Rounds a live frame to what the recording can hold, and records it.
     pub fn frame(&mut self, game: &Game, acts: u8, inputs: [Input; 2], dt: f32) -> Frame {
         let want = dt * TICKS + self.left;
-        let ticks = want.round().clamp(1.0, 240.0);
-        self.left = (want - ticks).clamp(-1.0, 1.0);
+        // screens don't tick evenly: stay with the last frame's time while it's near enough,
+        // and make up the difference later (smoother, and a much smaller recording)
+        let last = self.last.ticks as f32;
+        let ticks = if (want - last).abs() < 20.0 { last } else { want.round() }.clamp(1.0, 240.0);
+        self.left = (want - ticks).clamp(-24.0, 24.0);
         let f = Frame { ticks: ticks as u8, acts, inputs: [round_input(&inputs[0]), round_input(&inputs[1])] };
         if !self.open {
             return f;
