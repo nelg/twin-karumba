@@ -25,7 +25,7 @@ pub const HUD_H: f32 = 23.0;
 // (measured from kx2-p1-px-sheet frame 0; multiply by cfg.scale).
 const GUN_TIP: Vec2 = vec2(65.0, 17.0);
 pub const BOMB_MOUNT: Vec2 = vec2(-9.5, 24.0); // px-meta kx2.bomb_mount.torpedo_centre
-const BELLY: Vec2 = vec2(-10.0, 18.0);
+pub const BELLY: Vec2 = vec2(-10.0, 18.0);
 /// Level 3 fetch on foot: how far the load may be from the Midge, and walking speed (px/s).
 const WALK_REACH: f32 = 110.0;
 const WALK_SPEED: f32 = 70.0;
@@ -64,6 +64,7 @@ pub enum HoistKind {
     Fuel, // barrel stack (fuel depot option C): lifted with the crane
     Gallium, // level 3's goal: a gallium canister
     Shield, // a shield dropped for a player who has none (every 45-60 s)
+    Base, // level 5: a base's pad, where the crane lowers a gallium canister
 }
 
 pub struct Site {
@@ -560,7 +561,7 @@ pub struct Walker {
 }
 
 /// Codes typed on the start screen: (level, code).
-pub const LEVEL_CODES: [(usize, &str); 3] = [(2, "4721"), (3, "8352"), (4, "6194")];
+pub const LEVEL_CODES: [(usize, &str); 4] = [(2, "4721"), (3, "8352"), (4, "6194"), (5, "3057")];
 
 const TAKEOFF_S: f32 = 3.0;
 const LAND_Y: f32 = 30.0; // heli centre above the ground when sitting on its wheels
@@ -579,6 +580,23 @@ pub enum Phase {
     Clear(f32),
     Over(f32),
 }
+
+/// Level 5: a base to restock with gallium.
+pub struct Base {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    /// seconds since its shield went up; 0 = no gallium yet
+    pub up: f32,
+    /// the enemy holds it: its aircraft come in waves (`wave`: how many have come)
+    pub captured: bool,
+    pub wave: usize,
+}
+
+/// The captured base's waves: (choppers, fighters).
+const FORT_WAVES: [(usize, usize); 3] = [(2, 0), (0, 3), (2, 2)];
+/// How far a base's shield dome reaches.
+const DOME_R: f32 = 150.0;
 
 /// A solar panel: a mirror for the players' lasers. Bombs blow it up.
 pub struct Panel {
@@ -646,6 +664,9 @@ pub struct Game {
     pub swarms: Vec<Swarm>,
     pub pickups: Vec<Pickup>,
     pub sites: Vec<Site>,
+    pub bases: Vec<Base>,
+    /// ships lost so far on this level (both players)
+    pub deaths: u32,
     pub fx: Fx,
     pub level_no: usize,
     pub bank_dead: bool,
@@ -721,6 +742,13 @@ pub struct Game {
     pub kills: u32,
 }
 
+impl Base {
+    /// No gallium can be landed yet: the enemy still has aircraft over it.
+    pub fn locked(&self) -> bool {
+        self.captured && self.up == 0.0 && self.wave <= FORT_WAVES.len()
+    }
+}
+
 impl Game {
     /// `level_no` 1 or 2. `carry`: scores brought over from the level before.
     pub fn new(cfg: Cfg, level: &Level, two_players: bool, hiscore: i32, level_no: usize, carry: Option<[i32; 2]>) -> Game {
@@ -756,12 +784,13 @@ impl Game {
         let mut sites: Vec<Site> = level
             .things
             .iter()
-            .filter(|t| "@+pfU$".contains(t.ch))
+            .filter(|t| "@+pfU$c".contains(t.ch))
             .map(|t| Site {
                 kind: match t.ch {
                     '@' | 'p' => HoistKind::Pilot,
                     '+' => HoistKind::Cache,
                     '$' => HoistKind::Gallium,
+                    'c' => HoistKind::Base,
                     _ => HoistKind::Fuel,
                 },
                 x: t.x(),
@@ -782,6 +811,13 @@ impl Game {
             }
         }
         sites.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let mut bases: Vec<Base> = Vec::new();
+        for s in sites.iter_mut().filter(|s| s.kind == HoistKind::Base) {
+            let k = bases.len();
+            s.var = k; // which base it belongs to
+            let name = level.bases.get(k).cloned().unwrap_or_else(|| format!("BASE {}", k + 1));
+            bases.push(Base { name, x: s.x, y: s.y, up: 0.0, captured: level.captured == Some(k), wave: 0 });
+        }
         let mut g = Game {
             players: [Player::new(0, &cfg), Player::new(1, &cfg)],
             cfg,
@@ -792,6 +828,8 @@ impl Game {
             swarms: Vec::new(),
             pickups: Vec::new(),
             sites,
+            bases,
+            deaths: 0,
             fx: Fx::default(),
             level_no,
             bank_dead: false,
@@ -1192,12 +1230,18 @@ impl Game {
                 continue;
             }
             let hx = c as f32 * TILE;
-            if self.players.iter().any(|p| p.alive && p.x > hx + 8.0 * TILE) {
+            // (level 5: at a base it waits for the gallium instead)
+            let go = match self.bases.iter().find(|b| (b.x - hx).abs() < 8.0 * TILE) {
+                Some(b) => b.up > 1.2,
+                None => self.players.iter().any(|p| p.alive && p.x > hx + 8.0 * TILE),
+            };
+            if go {
                 self.hold_done[k] = true;
                 continue;
             }
             let (pos, dir) = Self::path_at(level, s);
-            if dir.x > 0.0 && pos.x + SCREEN_W * 0.55 > hx && self.cam_x < hx {
+            // (2 px early: it still counts as held while the crane stops the scroll)
+            if dir.x > 0.0 && pos.x + SCREEN_W * 0.55 > hx - 2.0 && self.cam_x < hx {
                 // back off to the hold point
                 while s > self.path_s && Self::path_at(level, s).0.x + SCREEN_W * 0.55 > hx {
                     s -= 1.0;
@@ -1256,6 +1300,18 @@ impl Game {
             // holds already behind the camera stay let go
             for (k, &c) in level.hold_cols.iter().enumerate() {
                 self.hold_done[k] = (c as f32 * TILE) < self.cam_x + SCREEN_W * 0.5 || self.path_s > 0.0 && self.facing < 0.0;
+            }
+        }
+        // level 5: bases already behind have their shields (after a debug jump); a fight for
+        // the captured one starts again
+        let start = self.sections.get(self.checkpoint).map_or(0.0, |s| s.0 as f32 * TILE);
+        for (k, b) in self.bases.iter_mut().enumerate() {
+            if b.x < start && b.up == 0.0 {
+                b.up = 10.0;
+                self.sites.iter_mut().filter(|s| s.kind == HoistKind::Base && s.var == k).for_each(|s| s.done = true);
+            }
+            if b.up == 0.0 {
+                b.wave = 0;
             }
         }
         // fuel stacks are always back after a restart; dropped shields are gone
@@ -1612,6 +1668,7 @@ impl Game {
         self.update_swarms(dt);
         self.update_enemies(level, dt);
         self.update_air(level, dt);
+        self.update_bases(dt);
         if level.tall {
             self.update_mine(level, dt);
         }
@@ -1635,6 +1692,15 @@ impl Game {
         // remove what scrolled away
         let cam = self.cam_x;
         let cy = self.cam_y;
+        if self.base_fight() {
+            // fighters that got past come round again
+            for e in self.enemies.iter_mut().filter(|e| e.kind == Kind::Fighter && !e.dead && (e.x < cam - 120.0 || e.y < cy - 200.0)) {
+                e.x = cam + SCREEN_W + 80.0;
+                e.y = cy + 120.0;
+                e.ang = PI;
+                e.state = 0;
+            }
+        }
         self.enemies.retain(|e| !e.dead && e.x > cam - 200.0 && e.x < cam + SCREEN_W + 900.0 && e.y < cy + 700.0 && e.y > cy - 300.0);
         self.bullets.retain(|b| !b.dead);
         self.bombs.retain(|b| !b.dead);
@@ -2011,10 +2077,12 @@ impl Game {
                 let p = &mut self.players[i];
                 let midge = self.midge;
                 let ground = level.ground_at(p.x, p.y);
+                let bases = &self.bases;
                 let near = self.sites.iter().position(|site| {
                     (!site.two_only || two)
                         && site.owner.map_or(true, |o| o == i)
                         && !site.done
+                        && !(site.kind == HoistKind::Base && bases[site.var].locked())
                         && if midge {
                             // low over flat ground near the load: set down and fetch it
                             (p.x - site.x).abs() < WALK_REACH && belly.y < site.y && site.y - belly.y < 120.0 && (ground - site.y).abs() < 14.0
@@ -2064,6 +2132,28 @@ impl Game {
                 self.message = Some((format!("GALLIUM {}  OF {}", self.gallium, level.goal_gallium), 2.0));
                 self.sfx_queue.push(("extra-life", 0.7));
             }
+            HoistKind::Base => {
+                // the gallium is down: the shield goes up, and the base fills the ships up
+                p.score += 2500;
+                for p in self.players.iter_mut().filter(|p| p.alive) {
+                    p.fuel = 1.0;
+                    p.shield = 1.0;
+                }
+                let k = self.sites[s].var;
+                self.bases[k].up = 0.001;
+                let n = self.bases.iter().filter(|b| b.up > 0.0).count();
+                self.message = Some(if n == self.bases.len() {
+                    ("ALL SHIELDS LINKED  THE LINE HOLDS".into(), 5.0)
+                } else {
+                    (format!("{} SHIELDED  {n} OF {}", self.bases[k].name, self.bases.len()), 3.0)
+                });
+                let (x, y) = (self.bases[k].x, self.bases[k].y);
+                self.fx.flash(x, y, 320.0, 0.6, crate::hud::GALLIUM[0]);
+                self.shots.clear();
+                self.sfx_queue.push(("shield-on", 1.0));
+                self.sfx_queue.push(("fuel-up", 0.7));
+                self.sfx_queue.push(("extra-life", 0.8));
+            }
             HoistKind::Shield => {
                 p.shield = 1.0;
                 p.shield_wait = gen_range(SHIELD_DROP_S.0, SHIELD_DROP_S.1);
@@ -2071,6 +2161,65 @@ impl Game {
                 self.sfx_queue.push(("shield-on", 0.8));
             }
         }
+    }
+
+    /// True while enemy aircraft hold the captured base and the players are at it.
+    fn base_fight(&self) -> bool {
+        self.bases.iter().any(|b| b.wave > 0 && b.locked())
+    }
+
+    /// Enemy aircraft still to shoot down at the captured base (with the waves to come).
+    pub fn aircraft_left(&self) -> usize {
+        let Some(b) = self.bases.iter().find(|b| b.wave > 0 && b.locked()) else { return 0 };
+        let more = self.two_active() as usize;
+        let coming: usize = FORT_WAVES.iter().skip(b.wave).map(|w| w.0 + w.1 + more).sum();
+        coming + self.enemies.iter().filter(|e| !e.dead && matches!(e.kind, Kind::Chopper | Kind::Fighter)).count()
+    }
+
+    /// Each player's score.
+    pub fn scores(&self) -> Vec<(usize, i32)> {
+        self.players.iter().filter(|p| p.joined).map(|p| (p.id, p.score)).collect()
+    }
+
+    /// Pilots on this level who were not rescued.
+    pub fn pilots_left(&self) -> u32 {
+        self.sites.iter().filter(|s| s.kind == HoistKind::Pilot && self.site_active(s)).count() as u32
+    }
+
+    /// Level 5: the bases' shields growing, and the fight for the captured one.
+    fn update_bases(&mut self, dt: f32) {
+        for b in self.bases.iter_mut().filter(|b| b.up > 0.0) {
+            b.up += dt;
+        }
+        let cam = self.cam_x;
+        let Some(k) = self.bases.iter().position(|b| b.captured && b.locked() && b.x > cam && b.x < cam + SCREEN_W) else { return };
+        if !self.held || self.enemies.iter().any(|e| !e.dead && matches!(e.kind, Kind::Chopper | Kind::Fighter)) {
+            return;
+        }
+        // the last wave is down: send the next, or the base is free
+        let w = self.bases[k].wave;
+        self.bases[k].wave += 1;
+        let name = self.bases[k].name.clone();
+        let Some(&(choppers, fighters)) = FORT_WAVES.get(w) else {
+            self.message = Some((format!("{name} IS CLEAR  LOWER THE GALLIUM"), 4.0));
+            self.sfx_queue.push(("checkpoint", 0.8));
+            return;
+        };
+        if w == 0 {
+            self.message = Some((format!("THE ENEMY HOLDS {name}  CLEAR THEM OUT"), 3.5));
+        }
+        for n in 0..choppers + fighters + self.two_active() as usize {
+            let kind = if n < choppers || fighters == 0 { Kind::Chopper } else { Kind::Fighter };
+            let id = self.new_id();
+            let mut e = Enemy::new(id, kind, cam + SCREEN_W + 60.0 + n as f32 * 90.0, self.cam_y + 110.0 + (n % 3) as f32 * 75.0);
+            if kind == Kind::Fighter {
+                e.var = 2;
+                e.ang = PI;
+            }
+            self.count_seen(kind);
+            self.enemies.push(e);
+        }
+        self.sfx_queue.push(("fighter-pass", 0.6));
     }
 
     /// A player with no shield gets one dropped on flat ground ahead every 45-60 s
@@ -2462,6 +2611,7 @@ impl Game {
         let cam = self.cam_x;
         let cy = self.cam_y;
         let cam_y = self.cam_y;
+        let fight = self.base_fight();
         let flak_off: Vec<(f32, f32)> = self.radar_off.clone();
         let time = self.time;
         let mut new_shots: Vec<Shot> = Vec::new();
@@ -2839,7 +2989,7 @@ impl Game {
                             new_shots.push(Shot { kind: ShotKind::Bullet, x: e.x - 30.0, y: e.y + 4.0, vx: -cfg.e_bullet_speed * 0.5, vy: 0.0, accel: 0.0, t: 0.0, dead: false, hit_mask: [false; 2] });
                             sounds.push(("enemy-shot", 0.35));
                         }
-                        if e.t > cfg.chop_stay {
+                        if e.t > cfg.chop_stay && !fight {
                             e.state = 1;
                         }
                     } else {
@@ -3201,7 +3351,7 @@ impl Game {
             (top, bot - 60.0)
         };
         // level 2: near the end of the first section they turn round and head home
-        let leave = self.level_no >= 2 && self.sections.get(1).is_some_and(|s| cam + SCREEN_W * 0.75 > s.0 as f32 * TILE);
+        let leave = self.level_no >= 2 && level.escort_leaves.or(self.sections.get(1).map(|s| s.0)).is_some_and(|c| cam + SCREEN_W * 0.75 > c as f32 * TILE);
         let mut farewell = false;
         let mut new_shots = Vec::new();
         for m in &mut self.mates {
@@ -3861,6 +4011,7 @@ impl Game {
             return;
         }
         p.alive = false;
+        self.deaths += 1;
         p.dead_t = 0.0;
         p.lives -= 1;
         p.laser = false;
@@ -4271,8 +4422,12 @@ impl Game {
         if let Some(w) = self.bank_wreck {
             sp.bank.draw(0, 8, w.x, w.y, 1.0, 0.0, true, WHITE);
         }
+        self.draw_bases(sp, t);
         // hoist sites
         for s in &self.sites {
+            if s.kind == HoistKind::Base {
+                continue; // drawn with its base
+            }
             if !self.site_active(s) || self.midge && s.lift >= 1.0 {
                 continue; // (level 3: being carried by a pilot on foot, drawn below)
             }
@@ -4282,7 +4437,7 @@ impl Game {
                 HoistKind::Pilot => &ex.pilot[s.var.min(1)],
                 HoistKind::Cache => &ex.cache,
                 HoistKind::Fuel => &ex.fuel[2],
-                HoistKind::Gallium => &sp.gallium,
+                HoistKind::Gallium | HoistKind::Base => &sp.gallium,
                 HoistKind::Shield => &sp.shield_crate[s.owner.unwrap_or(0)],
             };
             let f = match s.kind {
@@ -4419,7 +4574,7 @@ impl Game {
                     HoistKind::Pilot => &ex.pilot[site.var.min(1)],
                     HoistKind::Cache => &ex.cache,
                     HoistKind::Fuel => &ex.fuel[2],
-                    HoistKind::Gallium => &sp.gallium,
+                    HoistKind::Gallium | HoistKind::Base => &sp.gallium,
                     HoistKind::Shield => &sp.shield_crate[p.id],
                 };
                 let sc = 0.55;
@@ -4464,6 +4619,7 @@ impl Game {
             draw_texture_ex(glow, x - r, y - r, c, DrawTextureParams { dest_size: Some(vec2(r * 2.0, r * 2.0)), ..Default::default() });
         };
         let pc = [Color::new(0.3, 0.9, 1.0, 1.0), Color::new(1.0, 0.35, 0.9, 1.0)];
+        self.draw_domes();
         for b in &self.bullets {
             let mut c = pc[b.owner];
             c.a = 0.55;
@@ -4637,6 +4793,75 @@ impl Game {
             }
         }
         s.y
+    }
+
+    /// Level 5: each base's pad, and the canister going down to it on the crane.
+    fn draw_bases(&self, sp: &Sprites, t: f32) {
+        let ink = Some(Color::new(0.05, 0.03, 0.1, 1.0));
+        for s in self.sites.iter().filter(|s| s.kind == HoistKind::Base && s.x > self.cam_x - 200.0 && s.x < self.cam_x + SCREEN_W + 200.0) {
+            let b = &self.bases[s.var];
+            let c = if b.locked() { Color::new(1.0, 0.3, 0.25, 1.0) } else { crate::hud::GALLIUM[0] };
+            draw_rectangle(s.x - 26.0, s.y - 4.0, 52.0, 4.0, Color::new(0.13, 0.13, 0.2, 1.0));
+            draw_rectangle(s.x - 26.0, s.y - 4.0, 52.0, 1.0, c);
+            for k in 0..4 {
+                let on = b.up > 0.0 || (t * 4.0) as usize % 4 == k;
+                draw_rectangle(s.x - 23.0 + k as f32 * 14.0, s.y - 3.0, 4.0, 2.0, Color::new(c.r, c.g, c.b, if on { 1.0 } else { 0.3 }));
+            }
+            let h = sp.gallium.size(1.0).y;
+            let f = ((t * 6.0) as usize) % 4;
+            let top = self.hoist_belly_y(s);
+            if b.up > 0.0 || s.lift > 0.0 {
+                // on the pad, or on its way down from the belly
+                let y = if b.up > 0.0 { s.y - 3.0 } else { top + (s.y - 3.0 - top) * s.lift };
+                sp.gallium.draw(0, f, s.x, y - h / 2.0, 1.0, 0.0, false, WHITE);
+                continue;
+            }
+            // a marker over the pad, and what to do there
+            let y = s.y - 30.0 + (t * 4.0).dsin() * 3.0;
+            draw_triangle(vec2(s.x - 7.0, y - 9.0), vec2(s.x + 7.0, y - 9.0), vec2(s.x, y), c);
+            crate::pixel::draw_text_px_centered(if b.locked() { "ENEMY HELD" } else { "GALLIUM" }, s.x, y - 20.0, 1.0, c, ink);
+            let near = self.players.iter().any(|p| {
+                let belly = p.local(BELLY, self.cfg.scale);
+                p.alive && p.hoist.is_none() && (belly.x - s.x).abs() < 30.0 && belly.y < s.y && s.y - belly.y < self.cfg.hoist_height
+            });
+            if near && !b.locked() && ((t * 4.0) as i32) % 2 == 0 {
+                crate::pixel::draw_text_px_centered("CRANE", s.x, y - 30.0, 1.0, WHITE, ink);
+            }
+        }
+    }
+
+    /// The bases' shield domes (in the additive glow pass).
+    fn draw_domes(&self) {
+        let g = crate::hud::GALLIUM[0];
+        let col = |a: f32| Color::new(g.r, g.g, g.b, a);
+        let linked = !self.bases.is_empty() && self.bases.iter().all(|b| b.up > 1.5);
+        for b in self.bases.iter().filter(|b| b.up > 0.0 && b.x > self.cam_x - 200.0 && b.x < self.cam_x + SCREEN_W + 200.0) {
+            let r = DOME_R * ease(b.up.min(1.0));
+            let n = 40;
+            let at = |i: usize, r: f32| {
+                let a = PI + PI * i as f32 / n as f32;
+                vec2(b.x + r * a.dcos() * 1.15, b.y + r * a.dsin())
+            };
+            let flash = (1.5 - b.up).max(0.0);
+            for i in 0..n {
+                let ripple = 0.8 + 0.2 * (self.time * 3.0 - i as f32 * 0.5).dsin();
+                draw_triangle(vec2(b.x, b.y), at(i, r), at(i + 1, r), col(0.05 + 0.12 * flash));
+                for (d, a) in [(0.0, 0.75), (-3.0, 0.3), (-7.0, 0.15)] {
+                    let (p, q) = (at(i, r + d), at(i + 1, r + d));
+                    draw_line(p.x, p.y, q.x, q.y, 2.0, col(a * ripple));
+                }
+            }
+            if linked {
+                // the shields join up: beams both ways along the line
+                let y = b.y - r;
+                let reach = ((b.up - 1.5) * 900.0).min(SCREEN_W);
+                for (w, a) in [(12.0, 0.15), (5.0, 0.35), (2.0, 0.9)] {
+                    let w = w * (0.85 + 0.15 * (self.time * 20.0).dsin());
+                    draw_line(b.x - reach, y, b.x + reach, y, w, col(a));
+                    draw_line(b.x, y, b.x, y - reach * 0.6, w, col(a));
+                }
+            }
+        }
     }
 
     fn draw_player(&self, i: usize, _level: &Level, sp: &Sprites) {
@@ -4953,8 +5178,8 @@ impl Game {
                         }
                         draw_text_px_centered(&format!("PRESS FIRE FOR LEVEL {next}"), SCREEN_W / 2.0, 280.0, 1.0, Color::new(0.8, 0.85, 1.0, 1.0), None);
                     } else {
-                        // no next level yet
-                        draw_text_px_centered(&format!("LEVEL {next} COMING SOON"), SCREEN_W / 2.0, 226.0, 3.0, WHITE, sh);
+                        // that was the last one
+                        draw_text_px_centered("ALL FIVE BASES ARE SAFE", SCREEN_W / 2.0, 226.0, 3.0, crate::hud::GALLIUM[0], sh);
                         draw_text_px_centered("PRESS FIRE", SCREEN_W / 2.0, 280.0, 1.0, Color::new(0.8, 0.85, 1.0, 1.0), None);
                     }
                 }

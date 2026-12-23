@@ -12,6 +12,7 @@ mod music;
 mod pixel;
 mod platform;
 mod replay;
+mod run;
 mod scores;
 mod terrain;
 mod title;
@@ -130,6 +131,8 @@ enum Screen {
     Play { game: Game, paused: bool, lvl: usize },
     /// players whose scores made the top 10, still to type a name: (player, score)
     Name { queue: Vec<(usize, i32)>, name: String, t: f32, marks: Vec<usize> },
+    /// all levels done. `watched`: the end of a recording, not a game just played
+    Winner { run: run::Run, t: f32, watched: bool },
     /// the top-10 board; `marks` are the new entries to light up
     Board { t: f32, marks: Vec<usize> },
 }
@@ -168,8 +171,8 @@ fn watch_file(file: &[u8], cfg: &tuning::Cfg, levels: &[Level]) -> Result<(Watch
 /// When the game is over: name entry for anyone on the board, else straight to the board.
 /// `auto_name`: no typing (a phone with no keyboard): scores go on the board under
 /// this name (player 2 as "PLAYER 2") and the name entry is skipped.
-fn after_game(game: &Game, table: &mut scores::Table, auto_name: Option<String>) -> Screen {
-    let mut queue: Vec<(usize, i32)> = game.players.iter().filter(|p| p.joined && table.qualifies(p.score)).map(|p| (p.id, p.score)).collect();
+fn after_game(scores: &[(usize, i32)], table: &mut scores::Table, auto_name: Option<String>) -> Screen {
+    let mut queue: Vec<(usize, i32)> = scores.iter().copied().filter(|s| table.qualifies(s.1)).collect();
     queue.sort_by(|a, b| b.1.cmp(&a.1));
     if let Some(me) = auto_name {
         let mut marks: Vec<usize> = Vec::new();
@@ -416,7 +419,8 @@ fn autopilot(g: &Game, level: &Level) -> Input {
         }
     }
     // dip down to the crane height over a pilot, cache or crane fuel tank just ahead
-    let fetch = |s: &game::Site| !s.done && s.owner.map_or(true, |o| o == 0) && (s.x - p.x) * f > -20.0 && (s.x - p.x) * f < 160.0 && (!level.tall || (s.y - p.y).abs() < 200.0);
+    let fetch = |s: &game::Site| !s.done && s.owner.map_or(true, |o| o == 0) && (s.x - p.x) * f > -20.0 && (s.x - p.x) * f < 160.0 && (!level.tall || (s.y - p.y).abs() < 200.0 || s.kind == game::HoistKind::Base);
+    let fetch = |s: &game::Site| fetch(s) && !(s.kind == game::HoistKind::Base && g.bases[s.var].locked());
     if let Some(s) = g.sites.iter().find(|s| fetch(s)) {
         target = s.y - 60.0;
     }
@@ -434,6 +438,10 @@ fn autopilot(g: &Game, level: &Level) -> Input {
     let mut want = if f < 0.0 { g.cam_x + SCREEN_W - 330.0 } else { g.cam_x + 330.0 };
     if g.held && level.tall {
         want = g.cam_x + SCREEN_W - 120.0; // through the laser gate
+        // at a base (level 5): over its pad, once the enemy is gone
+        if let Some(b) = g.bases.iter().find(|b| b.up == 0.0 && b.x > g.cam_x && b.x < g.cam_x + SCREEN_W) {
+            want = if b.locked() { g.cam_x + 330.0 } else { b.x - (p.local(game::BELLY, g.cfg.scale).x - p.x) };
+        }
     }
     let mut mx = ((want - p.x) / 60.0).clamp(-1.0, 1.0);
     // the Midge can't fly backwards: pulling back only brakes the scroll, so the autopilot never does
@@ -503,6 +511,7 @@ async fn main() {
         Level::parse(&assets::read_text("levels/level2.txt")),
         Level::parse(&assets::read_text("levels/level3.txt")),
         Level::parse(&assets::read_text("levels/level4.txt")),
+        Level::parse(&assets::read_text("levels/level5.txt")),
     ];
     let mut last_lvl = 0usize;
     let sprites = Sprites::load();
@@ -568,6 +577,9 @@ async fn main() {
     let mut title_cam = 0.0f32;
     // the run being played is recorded; `watch`: a recording being played back instead
     let mut rec = replay::Recorder::default();
+    // how this game is being flown (test switches don't make a clean run)
+    let test_run = ["TK_PLAY", "TK_START_SECTION", "TK_GALLIUM", "TK_LASER", "TK_LASER_ANGLE"].iter().any(|o| platform::option(o).is_some());
+    let mut run = run::Run { skipped: test_run, ..Default::default() };
     let mut acts = 0u8; // what happens before the next frame (replay::LAUNCH ...)
     let mut watch: Option<Watch> = None;
     let shake_rng = rand::RandGenerator::new(); // not the game's own random numbers
@@ -770,6 +782,7 @@ async fn main() {
                     if start && *t > 0.4 {
                         sfx.play("checkpoint", 0.7);
                         music.level = *start_level;
+                        run = run::Run { code: *start_level > 1, skipped: test_run, ..Default::default() };
                         next = Some(start_game(&cfg, &levels, &mut rec, *start_level - 1, *sel == 1, hiscore, None));
                     }
                 }
@@ -830,6 +843,16 @@ async fn main() {
                     }
                 }
             }
+            Screen::Winner { run, t, watched } => {
+                *t += dt;
+                title_cam += 45.0 * dt;
+                let go = [KeyCode::Space, KeyCode::Enter, KeyCode::Escape, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k)) || rctrl_pressed()
+                    || !tc.taps.is_empty()
+                    || back;
+                if go && *t > 3.4 {
+                    next = Some(if *watched { title_screen() } else { after_game(&run.scores, &mut table, auto_name(&tc)) });
+                }
+            }
             Screen::Board { t, .. } => {
                 *t += dt;
                 title_cam += 45.0 * dt;
@@ -853,15 +876,19 @@ async fn main() {
                 while w.ahead > 0.0 && next.is_none() {
                     if let Some(f) = w.play.frame(game) {
                         replay::apply(game, level, &f);
+                        run.touch |= f.touch();
                         w.ahead -= f.secs();
                     } else if let Some(start) = w.play.next_level(levels.len()) {
+                        run.add(game);
                         music.level = start.level + 1;
                         next = Some(Screen::Play { game: start.begin(&cfg, &levels[start.level]), paused: false, lvl: start.level });
                     } else {
                         let p = &game.players[0];
                         let (good, bad) = (w.play.good, w.play.bad);
                         platform::log(&format!("replay done: level {} score {} lives {} checks {good} right, {bad} wrong, end {:08x}", *lvl + 1, p.score, p.lives, replay::checksum(game)));
-                        next = Some(title_screen());
+                        run.add(game);
+                        let won = *lvl + 1 == levels.len() && game.code_t > 0.0;
+                        next = Some(if won { Screen::Winner { run: run.clone(), t: 0.0, watched: true } } else { title_screen() });
                     }
                 }
                 game.play_sounds(&mut sfx);
@@ -893,6 +920,7 @@ async fn main() {
                     } else if let Some(i) = touch::section_pads(game.sections.len()).iter().position(|pd| pd.hit(&tc.taps)) {
                         // beta: jump to that section and play on
                         game.jump_to_section(i + 1, level);
+                        run.skipped = true;
                         *paused = false;
                     }
                 }
@@ -902,6 +930,7 @@ async fn main() {
                 // debug: F4 blows up the laser bank
                 if is_key_pressed(KeyCode::F4) {
                     game.debug_bank = true;
+                    run.skipped = true;
                 }
                 // debug: F3 swaps to level 2's music (Fifth Rotor) and back
                 if is_key_pressed(KeyCode::F3) {
@@ -917,6 +946,7 @@ async fn main() {
                 for (i, &(a, b)) in digits.iter().enumerate() {
                     if is_key_pressed(a) || is_key_pressed(b) {
                         game.jump_to_section(i + 1, level);
+                        run.skipped = true;
                     }
                 }
                 if !*paused {
@@ -976,17 +1006,19 @@ async fn main() {
                         }
                     }
                     match game.phase {
-                        Phase::Clear(t) if t > 8.0 => next = Some(after_game(game, &mut table, auto_name(&tc))),
-                        Phase::Over(t) if t > 4.0 => next = Some(after_game(game, &mut table, auto_name(&tc))),
+                        Phase::Clear(t) if t > 8.0 => next = Some(after_game(&game.scores(), &mut table, auto_name(&tc))),
+                        Phase::Over(t) if t > 4.0 => next = Some(after_game(&game.scores(), &mut table, auto_name(&tc))),
                         // level 1 done: the code is showing; fire (or a few seconds) goes on to level 2
                         Phase::Landing(_) if game.code_t > 8.0 || (game.code_t > 1.8 && fire_now) => {
+                            run.add(game);
+                            run.touch |= tc.enabled;
                             if *lvl + 1 < levels.len() {
                                 let carry = [game.players[0].score, game.players[1].score];
                                 music.level = *lvl + 2;
                                 next = Some(start_game(&cfg, &levels, &mut rec, *lvl + 1, game.players[1].joined, hiscore, Some(carry)));
                             } else {
-                                // the last level so far: on to the high scores
-                                next = Some(after_game(game, &mut table, auto_name(&tc)));
+                                // all of them done
+                                next = Some(Screen::Winner { run: run.clone(), t: 0.0, watched: false });
                             }
                         }
                         _ => {}
@@ -996,7 +1028,7 @@ async fn main() {
         }
         if let Some(n) = next {
             numpad = false;
-            if matches!(n, Screen::Title { .. }) {
+            if matches!(n, Screen::Title { .. } | Screen::Winner { .. }) {
                 watch = None;
                 music.title(&sfx.audio);
                 music.level = 1;
@@ -1056,7 +1088,7 @@ async fn main() {
         terrain.draw_land_at(cam_snap, cam_y);
         match &screen {
             Screen::Play { game, .. } => game.draw_world(level, &sprites, &glow, &add),
-            Screen::Name { .. } | Screen::Board { .. } => {}
+            Screen::Name { .. } | Screen::Board { .. } | Screen::Winner { .. } => {}
             Screen::Title { t, .. } => {
                 // fill under the lifted land, then the two KX-2s at work
                 // deep ground under the lifted land, darkening downwards
@@ -1080,7 +1112,11 @@ async fn main() {
                 hud::draw(game, &sprites, clock, !tc.enabled || tc.keyboard_seen);
                 if let Phase::Briefing(t) = game.phase {
                     let a = (t / 0.4).min(1.0);
-                    let page = if game.level_no >= 4 { &sprites.briefing4 } else { &sprites.briefing };
+                    let page = match game.level_no {
+                        5.. => &sprites.briefing5,
+                        4 => &sprites.briefing4,
+                        _ => &sprites.briefing,
+                    };
                     draw_texture_ex(page, 0.0, 0.0, Color::new(1.0, 1.0, 1.0, a), DrawTextureParams { dest_size: Some(vec2(SCREEN_W, SCREEN_H)), ..Default::default() });
                     if game.laser_adjust > 0.0 {
                         draw_angle_choice(game, &sprites, clock, &tc);
@@ -1137,6 +1173,7 @@ async fn main() {
                     name_ok_pad().draw(hud::player_color(queue[0].0));
                 }
             }
+            Screen::Winner { run, t, watched } => run::draw_winner(run, &sprites, cfg.scale, *t, *watched),
             Screen::Board { t, marks } => draw_board(&table, marks, *t),
         }
 
@@ -1409,10 +1446,11 @@ mod flyer_tests {
     /// where a flying attacker is inside the land.
     #[test]
     fn flyers_keep_out_of_the_land() {
+        let _alone = replay::ONE_GAME.lock();
         let tuning = tuning::Tuning::parse(&assets::read_text("tuning.json"));
         let cfg = tuning::Cfg::from(&tuning);
         let mut bad = 0;
-        for (n, file) in ["levels/level1.txt", "levels/level2.txt", "levels/level3.txt", "levels/level4.txt"].iter().enumerate() {
+        for (n, file) in ["levels/level1.txt", "levels/level2.txt", "levels/level3.txt", "levels/level4.txt", "levels/level5.txt"].iter().enumerate() {
             let level = Level::parse(&assets::read_text(file));
             let mut g = Game::new(cfg.clone(), &level, true, 0, n + 1, None);
             g.god = true;

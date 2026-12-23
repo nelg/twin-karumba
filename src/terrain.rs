@@ -114,7 +114,7 @@ impl Terrain {
             for y in 0..h {
                 open[y] = level.span_at(x as f32 + 0.5, y as f32 + 0.5).is_some();
             }
-            let col = x / TILE as usize;
+            let col = (x as f32 / TILE) as usize;
             let mut last_open: i32 = -1000; // y of the last open pixel above
             for y in 0..h {
                 if open[y] {
@@ -129,7 +129,7 @@ impl Terrain {
                         break;
                     }
                 }
-                let row = (y / TILE as usize).max(1) - 1;
+                let row = ((y as f32 / TILE) as usize).max(1) - 1;
                 let ch = level.tile(col, row.min(level.rows - 1));
                 let p = Self::pal_at2(level, x, y);
                 let c = if ch == '=' {

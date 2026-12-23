@@ -113,5 +113,12 @@ pub fn draw(g: &Game, sp: &Sprites, t: f32, join_hint: bool) {
         let c = if g.gallium >= g.goal_gallium { Color::new(0.5, 1.0, 0.6, 1.0) } else { Color::new(0.47, 0.9, 1.0, 1.0) };
         draw_text_px(&txt, sx + n as f32 * 10.0 + 8.0, 12.0, 1.0, c, None);
     }
+    // level 5: bases restocked, or the aircraft still over the captured one
+    if !g.bases.is_empty() {
+        let left = g.aircraft_left();
+        let done = g.bases.iter().filter(|b| b.up > 0.0).count();
+        let (txt, c) = if left > 0 { (format!("ENEMY AIRCRAFT {left}"), Color::new(1.0, 0.4, 0.35, 1.0)) } else { (format!("BASES {done}/{}", g.bases.len()), GALLIUM[0]) };
+        draw_text_px(&txt, sx + n as f32 * 10.0 + 8.0, 12.0, 1.0, c, None);
+    }
     let _ = draw_text_px_centered;
 }

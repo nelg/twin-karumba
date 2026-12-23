@@ -130,7 +130,8 @@ impl Director {
         audio.set_music_volume(vol);
 
         // level 2 and on: just loop that level's song (Fifth Rotor loops back to its theme)
-        if self.level >= 4 {
+        // (level 5 has Fifth Rotor again)
+        if self.level == 4 {
             if let Some(s) = self.level4 {
                 self.start(audio, s);
                 // each stage has its own pair of leads, and comes in on the theme
@@ -166,7 +167,7 @@ impl Director {
                 return;
             }
         }
-        if self.level >= 3 {
+        if self.level == 3 {
             if let Some(s) = self.level3 {
                 self.start(audio, s);
                 return;

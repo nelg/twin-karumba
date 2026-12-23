@@ -115,6 +115,12 @@ pub struct Level {
     pub gallium_shield: bool,
     /// level 4: how far (degrees, up or down) the laser may be adjusted in the briefing; 0 = not offered
     pub laser_adjust: f32,
+    /// level 5: the names of the bases to restock with gallium, one for each `c` pad
+    pub bases: Vec<String>,
+    /// level 5: which of them (0 = the first) the enemy holds: its aircraft come first
+    pub captured: Option<usize>,
+    /// the column where the escort turns for home (header escort_leaves; else stage 2)
+    pub escort_leaves: Option<usize>,
     /// a radio message for the start of the last return-leg stage (the next radio_N
     /// after the `!` markers' ones)
     pub radio_back: Option<[String; 3]>,
@@ -148,6 +154,8 @@ impl Level {
         let mut boulder_sizes: Vec<(usize, f32)> = Vec::new();
         let (mut goal_gallium, mut ship_midge, mut music, mut briefing) = (0, false, String::new(), None);
         let (mut gallium_shield, mut laser_adjust) = (false, 0.0);
+        let (mut bases, mut captured) = (Vec::new(), None);
+        let mut escort_leaves = None;
         for line in head.lines() {
             if let Some((k, v)) = line.split_once(':') {
                 // comments in brackets after the value are notes for people
@@ -191,6 +199,9 @@ impl Level {
                     "briefing" => briefing = Some(v.trim().to_string()),
                     "shield" => gallium_shield = v.trim() == "gallium",
                     "laser_adjust" => laser_adjust = v.trim().parse().unwrap_or(0.0),
+                    "bases" => bases = v.split('|').map(|x| x.trim().to_string()).collect(),
+                    "captured" => captured = v.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)),
+                    "escort_leaves" => escort_leaves = v.trim().parse().ok(),
                     "name" => name = v.trim().to_string(),
                     "scroll" => scroll = v.trim().parse().unwrap_or(3.0),
                     "tile_rows" => rows = v.trim().parse().unwrap_or(24),
@@ -336,6 +347,9 @@ impl Level {
             briefing,
             gallium_shield,
             laser_adjust,
+            bases,
+            captured,
+            escort_leaves,
             radio_back,
             grid: if tall { play.iter().flat_map(|r| r.iter().copied()).collect() } else { Vec::new() },
         };

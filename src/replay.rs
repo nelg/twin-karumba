@@ -339,8 +339,61 @@ impl Playback {
 }
 
 impl Frame {
+    /// Flown with touch controls?
+    pub fn touch(&self) -> bool {
+        self.inputs[0].auto_crane
+    }
+
     /// How long the frame took when it was played, in seconds.
     pub fn secs(&self) -> f32 {
         self.ticks as f32 / TICKS
+    }
+}
+
+/// Tests run at the same time but the game's random generator is shared by all of them,
+/// so any test that flies a game holds this while it does.
+#[cfg(test)]
+pub static ONE_GAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A recorded flight (uneven frame times, first on the keys, then on the mouse) plays
+    /// back to exactly the same end.
+    #[test]
+    fn a_recording_plays_back_the_same() {
+        let _alone = ONE_GAME.lock();
+        let cfg = crate::tuning::Cfg::from(&crate::tuning::Tuning::parse(&crate::assets::read_text("tuning.json")));
+        let level = Level::parse(&crate::assets::read_text("levels/level5.txt"));
+        let start = Start { level: 0, two: true, hiscore: 7, carry: Some([100, 200]), seed: 42 };
+        let mut rec = Recorder::default();
+        rec.start(&start, true);
+        let mut game = start.begin(&cfg, &level);
+        for n in 0..6000 {
+            let auto = crate::autopilot(&game, &level);
+            let k = n as f32 * 0.01;
+            let mouse = (n > 3000).then(|| vec2(330.0 + 120.33 * libm::sinf(k), 270.0 + 90.7 * libm::cosf(k * 1.7)));
+            let acts = if n == 100 { LAUNCH } else { 0 };
+            let f = rec.frame(&game, acts, [Input { mouse, ..auto }, auto], 1.0 / (60.0 + (n % 90) as f32));
+            apply(&mut game, &level, &f);
+        }
+        let end = checksum(&game);
+
+        let mut play = Playback::open(&rec.file()).unwrap();
+        assert_eq!(play.next_level(1), Some(start.clone()));
+        let mut again = start.begin(&cfg, &level);
+        while let Some(f) = play.frame(&again) {
+            apply(&mut again, &level, &f);
+        }
+        assert_eq!((play.good, play.bad), (19, 0));
+        assert_eq!(checksum(&again), end);
+        assert_eq!(play.next_level(1), None);
+    }
+
+    #[test]
+    fn damaged_files_are_refused() {
+        assert!(Playback::open(b"hello").is_err());
+        assert!(Playback::open(b"TKR1 not packed").is_err());
     }
 }

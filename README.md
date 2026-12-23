@@ -71,6 +71,10 @@ The title logo is the chrome style; set `title.logo` to `sunset` in tuning.json 
 
 Test switches for it: `TK_LEVEL=4`, `TK_LASER_ANGLE=-10` (minus is up), `TK_AUTOPILOT=low` (skims the ground with the laser on) and `TK_STEPS=50` (plays 50 steps per drawn frame).
 
+**Level 5:** a tall map like level 3. `c` in the level file is a base's pad, which waits for a gallium canister from the crane. The header's `bases:` names them in order, `captured: 5` is the one the enemy holds, and a `|` within 8 tiles of a pad holds the camera there until the base's shield is up.
+
+**Recordings:** `src/replay.rs` records the controls of every frame, and plays them back through the same code. `TK_RECORD=run.tkr` keeps the run when the game quits, and `TK_REPLAY=run.tkr` plays it (`?replay=run.tkr` in the browser); hold right to run it 4 times as fast. It only plays on the version that made it. To keep it exact, game code uses the sines in `src/det.rs`, and nothing that only draws may use macroquad's random numbers. A run made with test switches such as `TK_GOD` needs the same switches to play back.
+
 ## What's in
 
 - **Level:** reads the shared ASCII file and smooths it like `level_render.py`. Meadows roll, rock slopes, while cliffs and metal keep hard edges. The `<` and `>` markers slow the scroll in the cave, and the section digits act as checkpoints.
@@ -131,6 +135,9 @@ Every number comes from `assets/tuning.json`, so you can edit it without recompi
 | `level.rs` | parses the ASCII level and builds the ground and roof height maps |
 | `terrain.rs` | bakes land chunks and draws the parallax sky |
 | `game.rs` | players, enemies, weapons, pickups, boss, checkpoints (the big one) |
+| `replay.rs` | records a run's controls and plays it back |
+| `det.rs` | sines that are the same on every system, for recordings |
+| `run.rs` | how a whole game was flown, and the winner screen |
 | `fx.rs` | explosions, particles, glow flashes |
 | `hud.rs` | the HUD bar |
 | `touch.rs` | touch controls: steering finger, FIRE/BOMB buttons, pause menu and number pad |
@@ -161,6 +168,8 @@ In the browser build these go in the page address, e.g. `?play=1&god=1` (see *Pl
 | `TK_WINDOWED=1` | start in a window instead of full screen |
 | `TK_SHOTS=5:a.png,9:b.png` | save 1080p screenshots at those times |
 | `TK_QUIT=10` | quit after 10 seconds |
+| `TK_RECORD=run.tkr` | keep the recording of the run when the game quits |
+| `TK_REPLAY=run.tkr` | play a recording |
 | `TK_TOUCH=1` | touch controls on a desktop (left mouse button = finger) |
 | `TK_FILL=1` | stretch the picture to fill the window, as on phones |
 | `TK_TOUCH_FINGER=300,330` | with `TK_TOUCH`: hold a finger down there (art px) |

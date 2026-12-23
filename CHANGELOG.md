@@ -1,5 +1,21 @@
 # Changes
 
+## v0.5.0: Level 5, the Gallium Run
+
+- **The last level.** You broke the enemy line, and now it has to hold. Carry five canisters
+  of gallium to five forward bases and lower one onto each base's pad with the crane. The
+  base's shield goes up, and your tank and shield are filled.
+- 5 stages of technical flying with fewer enemies: rock gates and a winding canyon, ice
+  caves with falling icicles, a lava tunnel full of crushers, a deep well with a laser
+  gallery at the bottom, and Fort Karumba, which the enemy has taken. Clear its aircraft out
+  before you land the last canister.
+- Your laser points straight ahead again. A new ship has the laser and a full shield, as in
+  level 4.
+- **Winner screen** with three stars to earn: no level codes, no ships lost, and no pilot
+  left behind (over the whole game).
+- Runs are recorded as they are played (the controls, not video), and play back exactly
+  the same on a PC and in the browser.
+
 ## v0.4.0: Level 4, Deep in Enemy Territory
 
 - Back in the heli for 8 stages: the front line, rocket fields, the enemy airfield, the
