@@ -421,6 +421,14 @@ fn autopilot(g: &Game, level: &Level) -> Input {
             target = if f < 0.0 && b - a > 150.0 { a + 60.0 } else { (a + b) / 2.0 };
         }
     }
+    // a well: across to where the way is open, then down (or up) through it
+    let mut gap = None;
+    if g.shaft != 0.0 {
+        let edge = |x: f32| [-55.0, 0.0, 55.0].iter().map(|d| if g.shaft > 0.0 { level.ground_at(x + d, p.y) } else { -level.ceil_at(x + d, p.y) }).fold(f32::MAX, f32::min);
+        let here = edge(p.x) * g.shaft;
+        target = if g.shaft > 0.0 { here - 60.0 } else { here + 60.0 };
+        gap = (1..60).flat_map(|k| [p.x - k as f32 * 12.0, p.x + k as f32 * 12.0]).find(|&x| !level.solid(x, p.y) && edge(x) > edge(p.x) + 45.0).or(Some(p.x));
+    }
     // dip down to the crane height over a pilot, cache or crane fuel tank just ahead
     let fetch = |s: &game::Site| !s.done && s.owner.map_or(true, |o| o == 0) && (s.x - p.x) * f > -20.0 && (s.x - p.x) * f < 160.0 && (!level.tall || (s.y - p.y).abs() < 200.0 || s.kind == game::HoistKind::Base);
     let fetch = |s: &game::Site| fetch(s) && !(s.kind == game::HoistKind::Base && g.bases[s.var].locked());
@@ -446,10 +454,21 @@ fn autopilot(g: &Game, level: &Level) -> Input {
             want = if b.locked() { g.cam_x + 330.0 } else { b.x - (p.local(game::BELLY, g.cfg.scale).x - p.x) };
         }
     }
+    if let Some(x) = gap {
+        want = x;
+    }
     let mut mx = ((want - p.x) / 60.0).clamp(-1.0, 1.0);
     // the Midge can't fly backwards: pulling back only brakes the scroll, so the autopilot never does
     if g.midge && mx * f < 0.0 {
         mx = 0.0;
+    }
+    // a slope: forward and down (or up) with it, then the ship follows it by itself
+    let mut my = my;
+    if level.tall && !g.held && g.shaft == 0.0 && g.dive.abs() > 0.5 && p.hoist.is_none() {
+        mx = mx.max(0.0) * f.max(0.0) + mx.min(0.0) * (-f).max(0.0);
+        if !p.follow {
+            (mx, my) = (f, g.dive.signum());
+        }
     }
     // shoot whatever is lined up ahead (every shot costs a little fuel)
     let band = if g.midge { 260.0 } else { 40.0 };
@@ -1579,6 +1598,76 @@ mod flyer_tests {
         for (n, seed) in [(4, 1), (4, 2), (5, 1), (5, 2)] {
             let bad = fly(n, seed);
             assert!(bad.fighters < 60 && bad.deep < 120 && bad.shaking < 40 && bad.tight == 0, "level {n}: {bad:?}");
+        }
+    }
+
+    /// On the diagonals of levels 3 (the Midge) and 5 (the heli): the view follows the land
+    /// under the ship, and forward with down (or up), then no keys at all, flies along the
+    /// tunnel without touching it. Pulling back ends it.
+    #[test]
+    fn dives_follow_the_slope() {
+        let _alone = replay::ONE_GAME.lock();
+        let cfg = tuning::Cfg::from(&tuning::Tuning::parse(&assets::read_text("tuning.json")));
+        for (n, least) in [(3, 800), (5, 300)] {
+            let level = Level::parse(&assets::read_text(&format!("levels/level{n}.txt")));
+            macroquad::rand::srand(5);
+            let mut g = Game::new(cfg.clone(), &level, false, 0, n, None);
+            g.god = true;
+            let (mut free, mut frames, mut touching, mut jumps) = (false, 0, 0, 0);
+            for _ in 0..60 * 900 {
+                if matches!(g.phase, Phase::Briefing(_)) {
+                    g.launch();
+                }
+                let p = &g.players[0];
+                let (c, h) = p.hitbox(&cfg);
+                let (roof, floor) = (level.ceil_at(c.x, c.y), level.ground_at(c.x, c.y));
+                // let go of the keys once in a dive in the middle of the tunnel
+                free = p.follow && p.hoist.is_none() && (free || floor - roof > 90.0 && (roof + floor - 2.0 * c.y).abs() < 30.0);
+                let inp = if free { Input::default() } else { autopilot(&g, &level) };
+                let (x, view) = (p.x, g.cam_y);
+                g.update(&level, [inp, Input::default()], 1.0 / 60.0);
+                let p = &g.players[0];
+                if free && p.follow && p.x != x {
+                    let (c, _) = p.hitbox(&cfg);
+                    frames += 1;
+                    if [(0.0, -h.y), (0.0, h.y), (-h.x, 0.0), (h.x, 0.0)].iter().any(|d| level.solid(c.x + d.0, c.y + d.1)) {
+                        touching += 1;
+                        eprintln!("level {n} touches at {:.0},{:.0}", c.x / 22.5, c.y / 22.5);
+                    }
+                }
+                jumps += (g.maze.is_none() && (g.cam_y - view).abs() > 8.0) as i32;
+                if g.code_t > 0.0 {
+                    break;
+                }
+            }
+            eprintln!("level {n}: {frames} frames hands off, {touching} touching, {jumps} jumps");
+            assert!(g.code_t > 0.0, "level {n} isn't finished");
+            assert!(frames >= least && touching * 20 < frames && jumps == 0);
+        }
+    }
+
+    /// Pulling back ends a dive, up and down don't, and it doesn't start on the level.
+    #[test]
+    fn dives_start_and_stop() {
+        let _alone = replay::ONE_GAME.lock();
+        let cfg = tuning::Cfg::from(&tuning::Tuning::parse(&assets::read_text("tuning.json")));
+        let level = Level::parse(&assets::read_text("levels/level3.txt"));
+        let mut g = Game::new(cfg, &level, false, 0, 3, None);
+        g.god = true;
+        g.launch();
+        let keys = |mx: f32, my: f32| [Input { mx, my, ..Default::default() }, Input::default()];
+        while g.dive < 0.9 {
+            let inp = if g.phase == Phase::Playing { autopilot(&g, &level) } else { Input::default() };
+            // (without the autopilot's own dive)
+            let mx = if g.dive > 0.2 { 0.0 } else { inp.mx };
+            g.update(&level, [Input { mx, ..inp }, Input::default()], 1.0 / 60.0);
+            assert!(!g.players[0].follow);
+        }
+        for (mx, my, on) in [(1.0, 0.0, false), (0.0, 1.0, false), (1.0, 1.0, true), (0.0, 0.0, true), (0.0, -1.0, true), (0.0, 1.0, true), (1.0, 0.0, true), (-1.0, 0.0, false), (0.0, 0.0, false)] {
+            for _ in 0..5 {
+                g.update(&level, keys(mx, my), 1.0 / 60.0);
+            }
+            assert_eq!(g.players[0].follow, on, "keys {mx} {my}");
         }
     }
 }

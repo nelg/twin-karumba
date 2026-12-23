@@ -97,6 +97,8 @@ pub struct Player {
     pub fuel: f32,
     pub shield: f32,
     pub shield_flash: f32,
+    /// in a dive (or climb) along a diagonal of a tall map (see update_player)
+    pub follow: bool,
     pub laser: bool,
     /// level 2's green laser: kills in half the time
     pub laser_green: bool,
@@ -161,6 +163,7 @@ impl Player {
             fuel: 1.0,
             shield: 0.0,
             shield_flash: 0.0,
+            follow: false,
             laser: false,
             laser_green: false,
             laser_hold: 0.0,
@@ -730,6 +733,8 @@ pub struct Game {
     pub maze: Option<usize>,
     pub maze_done: Vec<bool>,
     pub cam_off: Vec2,
+    /// tall maps: in a well, the way it goes (1 down, -1 up; else 0)
+    pub shaft: f32,
     pub scroll_mul: f32,
     pub spawned: Vec<bool>,
     /// things in the base (section 6 on) that were destroyed: they stay gone after a restart
@@ -883,6 +888,7 @@ impl Game {
             maze: None,
             maze_done: vec![false; level.mazes.len()],
             cam_off: Vec2::ZERO,
+            shaft: 0.0,
             goal_gallium: level.goal_gallium,
             doors: Vec::new(),
             midge: level.ship_midge,
@@ -1163,6 +1169,63 @@ impl Game {
         (p, dir)
     }
 
+    /// The leg of the camera path at distance s.
+    fn leg_at(level: &Level, s: f32) -> usize {
+        let mut left = s.max(0.0);
+        for (k, w) in level.camera_path.windows(2).enumerate() {
+            let len = (w[1].x - w[0].x).abs().max((w[1].y - w[0].y).abs());
+            if left <= len {
+                return k;
+            }
+            left -= len;
+        }
+        level.camera_path.len().saturating_sub(2)
+    }
+
+    /// The view's height, and the slope of the path there (1 = 45 degrees down the way it
+    /// goes). It goes by the land under the ships, not by how far the scroll is: the path
+    /// gives the height for a ship SHIP_LEAD in from the side it comes from, so the view
+    /// starts down (or up) a slope when the ships do.
+    fn view_y(level: &Level, leg: usize, ship_x: f32) -> (f32, f32) {
+        let path = &level.camera_path;
+        let way = (path[leg + 1].x - path[leg].x).signum();
+        let on = |k: usize| (path[k + 1].x - path[k].x) * way > 0.0;
+        if !on(leg) {
+            return (path[leg].y, 0.0);
+        }
+        let (mut a, mut b) = (leg, leg);
+        while a > 0 && on(a - 1) {
+            a -= 1;
+        }
+        while b + 2 < path.len() && on(b + 1) {
+            b += 1;
+        }
+        let at = |x: f32| {
+            let k = (a..=b).find(|&k| (path[k + 1].x - x) * way >= 0.0).unwrap_or(b);
+            let t = ((x - path[k].x) / (path[k + 1].x - path[k].x)).clamp(0.0, 1.0);
+            path[k].y + (path[k + 1].y - path[k].y) * t
+        };
+        let x = ship_x - if way > 0.0 { SHIP_LEAD } else { SCREEN_W - SHIP_LEAD };
+        let y = (-2..=2).map(|k| at(x + k as f32 * TILE)).sum::<f32>() / 5.0;
+        (y, (at(x + 2.0 * TILE * way) - at(x - 2.0 * TILE * way)) / (4.0 * TILE))
+    }
+
+    /// The ships the view follows.
+    fn view_ships(&self) -> Vec<Vec2> {
+        self.players.iter().filter(|p| p.joined && p.alive && !p.out && !p.falling).map(|p| vec2(p.x, p.y)).collect()
+    }
+
+    /// In a well (a straight up or down leg) the view only goes on as far as the land lets
+    /// the ships: not while there is a floor under one of them (or a roof over it, going up).
+    fn well_limit(&self, level: &Level, down: bool) -> f32 {
+        let ships = self.view_ships().into_iter();
+        if down {
+            ships.map(|q| level.ground_at(q.x, q.y) - WELL_FLOOR).fold(f32::MAX, f32::min)
+        } else {
+            ships.map(|q| level.ceil_at(q.x, q.y) - WELL_ROOF).fold(f32::MIN, f32::max)
+        }
+    }
+
     /// Tall maps: where along the path each section starts. Marker digits count when
     /// the camera first reaches their column; the return-leg stages (stages_back) when
     /// the view's centre comes closest to their spot.
@@ -1273,28 +1336,34 @@ impl Game {
                 self.held = true;
             }
         }
+        // a well: wait at the top (or the bottom), and on each shelf, for the way to be clear
+        self.shaft = 0.0;
+        let (pos, dir) = Self::path_at(level, s);
+        if dir.x == 0.0 && dir.y != 0.0 {
+            self.shaft = dir.y;
+            let limit = self.well_limit(level, dir.y > 0.0);
+            let over = ((pos.y - limit) * dir.y).max(0.0);
+            s = (s - over).max(self.path_s);
+        }
         self.path_s = s.max(self.path_s);
-        let (pos, dir) = Self::cam_at(level, self.path_s, self.cfg.path_ease_s);
+        let (pos, mut dir) = Self::cam_at(level, self.path_s, self.cfg.path_ease_s);
         self.cam_off *= 1.0 - (dt * 2.5).min(1.0);
         self.cam_x = pos.x + self.cam_off.x;
-        let ships: Vec<f32> = self.players.iter().filter(|p| p.joined && p.alive && !p.out && !p.falling).map(|p| p.y).collect();
-        if dir.x < 0.0 && !ships.is_empty() {
-            // the way out (right to left, climbing): the view doesn't start up a leg until
-            // the ships do. It follows them up or down, kept within where the path is
-            // from 3 s back to 5 s ahead, so a ship that stays low is pushed up in the end.
-            let v = level.scroll * TILE;
-            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-            for k in 0..=16 {
-                let y = Self::path_at(level, self.path_s - 3.0 * v + 8.0 * v * k as f32 / 16.0).0.y;
-                lo = lo.min(y);
-                hi = hi.max(y);
-            }
-            let c = ships.iter().sum::<f32>() / ships.len() as f32;
-            let ty = (c - SCREEN_H * 0.5).clamp(lo, hi);
-            self.cam_y += (ty - self.cam_y) * (dt * 2.0).min(1.0);
+        let ships = self.view_ships();
+        let ty = if self.shaft != 0.0 {
+            dir.y = self.shaft;
+            Self::path_at(level, self.path_s).0.y
+        } else if ships.is_empty() {
+            dir.y = 0.0;
+            self.cam_y
         } else {
-            self.cam_y = pos.y + self.cam_off.y;
-        }
+            let x = ships.iter().map(|q| q.x).sum::<f32>() / ships.len() as f32;
+            let (y, slope) = Self::view_y(level, Self::leg_at(level, self.path_s), x);
+            dir.y = slope.clamp(-1.0, 1.0);
+            y
+        };
+        let step = VIEW_Y_SPEED * dt;
+        self.cam_y += ((ty - self.cam_y) * (dt * 5.0).min(1.0)).clamp(-step, step);
         self.facing = if dir.x < 0.0 { -1.0 } else { 1.0 };
         self.dive = dir.y;
         vec2(self.cam_x, self.cam_y) - old
@@ -1310,7 +1379,15 @@ impl Game {
         self.cam_x = self.checkpoint_cam(level);
         if level.tall {
             self.path_s = if self.checkpoint == 0 { 0.0 } else { (self.sec_s.get(self.checkpoint).copied().unwrap_or(0.0) - 3.0 * TILE).max(0.0) };
-            let (pos, dir) = Self::cam_at(level, self.path_s, self.cfg.path_ease_s);
+            let (mut pos, mut dir) = Self::cam_at(level, self.path_s, self.cfg.path_ease_s);
+            self.shaft = 0.0;
+            let leg = Self::path_at(level, self.path_s).1;
+            if leg.x != 0.0 {
+                let x = pos.x + if leg.x > 0.0 { 150.0 } else { SCREEN_W - 150.0 };
+                (pos.y, dir.y) = Self::view_y(level, Self::leg_at(level, self.path_s), x);
+            } else {
+                self.shaft = leg.y;
+            }
             self.cam_x = pos.x;
             self.cam_y = pos.y;
             self.facing = if dir.x < 0.0 { -1.0 } else { 1.0 };
@@ -1433,6 +1510,7 @@ impl Game {
         p.hoist = None;
         p.reload_t = 10.0;
         p.laser_target = None;
+        p.follow = false;
         if self.level_no >= 4 {
             // level 4 is too thick with enemies to survive bare, and is built round the
             // laser: a new ship comes with both (level 5: bullets, and the laser is a pickup)
@@ -1742,11 +1820,14 @@ impl Game {
         let cfg = self.cfg.clone();
         let cam = self.cam_x;
         let cy = self.cam_y;
-        let held = self.held;
+        // (in a well too: the ship has to cross to the open side)
+        let held = self.held || self.shaft != 0.0;
+        let leg = if level.tall { Self::leg_at(level, self.path_s) } else { 0 };
         let p = &mut self.players[i];
         if !p.joined || !p.alive {
             return;
         }
+        let turning_back = midge && (inp.bomb || p.face != facing);
         p.anim += dt;
         p.invuln = (p.invuln - dt).max(0.0);
         p.shield_flash = (p.shield_flash - dt).max(0.0);
@@ -1754,9 +1835,18 @@ impl Game {
         p.reload_t += dt;
         p.muzzle_t -= dt;
         p.x += scroll_dx;
-        // the Midge is a plane: when the view swings down (or up) a 45 degree leg it isn't
-        // carried along, the pilot has to fly it down (or up); the screen edge still pushes
-        if !midge {
+        // Where a tall map scrolls diagonally, pushing forward and down (or up) with it starts
+        // a dive (or climb): the ship follows the slope by itself, also with the keys let go,
+        // until the pilot pulls back or the slope ends. Up and down move it within the dive.
+        let slope = if level.tall && !held { Self::view_y(level, leg, p.x).1 } else { 0.0 };
+        if slope.abs() < 0.3 || turning_back || inp.mx * facing < -0.3 || inp.mouse.is_some() {
+            p.follow = false;
+        } else if slope.abs() > 0.5 && inp.mx * facing > 0.3 && inp.my * slope > 0.3 {
+            p.follow = true;
+        }
+        let from_x = p.x - scroll_dx;
+        // the heli goes along with the view; the Midge is a plane, and flies itself
+        if !midge && !p.follow {
             p.y += scroll_d.y;
         }
         // turning round where the camera turns (the return leg flies right to left)
@@ -1816,12 +1906,18 @@ impl Game {
         // (the angle of the tunnels) at the scroll's speed; the ship slows to match the
         // scroll rather than the scroll speeding up (not in the mazes or at a hold, where
         // nothing scrolls and the ship flies freely)
-        let diag = midge && !held && !parked && !turning && inp.mouse.is_none() && mx * p.face > 0.3 && my.abs() > 0.3;
+        let diag = midge && !p.follow && !held && !parked && !turning && inp.mouse.is_none() && mx * p.face > 0.3 && my.abs() > 0.3;
         if diag {
-            let v = (scroll_d.length() / dt.max(1e-4)).max(level.scroll * TILE * 0.35);
+            let v = (scroll_d.x.abs() / dt.max(1e-4)).max(level.scroll * TILE * 0.35);
             mx = 0.0;
             p.y += my.signum() * v * dt;
             my = 0.0;
+        }
+        // in a dive, up and down are gentler, and pushing forward is no faster along the slope
+        // than it is on the level
+        if p.follow {
+            my *= SLOPE_NUDGE;
+            mx /= (1.0 + slope * slope).sqrt();
         }
         if parked {
             mx = 0.0;
@@ -1853,6 +1949,9 @@ impl Game {
             let fwd = if held { cam + half_w } else { cam + SCREEN_W * (1.0 - cfg.forward_limit) };
             p.x = p.x.clamp(fwd.min(cam + SCREEN_W - half_w), cam + SCREEN_W - half_w);
         }
+        if p.follow {
+            p.y += Self::view_y(level, leg, p.x).0 - Self::view_y(level, leg, from_x).0;
+        }
         let top = if p.small { 14.0 } else { 26.0 * cfg.scale };
         p.y = p.y.clamp(cy + HUD_H + top, cy + SCREEN_H - 10.0);
         // visual tilt eases in and out (nose down is positive, whichever way we face)
@@ -1862,8 +1961,10 @@ impl Game {
             target = if inp.my > 0.0 { 45.0 } else { -45.0 };
         }
         // 45 degree dives: forward + down tips the nose down (the Midge a little less)
-        if dive > 0.3 && fwd_in > 0.3 && my > 0.3 {
+        if dive > 0.3 && fwd_in > 0.3 && my > 0.3 || p.follow && slope > 0.3 {
             target = if midge { cfg.midge_dive_deg } else { 60.0 };
+        } else if p.follow && slope < -0.3 {
+            target = if midge { -45.0 } else { -35.0 };
         }
         p.tilt += (target - p.tilt) * (dt * if target.abs() > 30.0 || p.tilt.abs() > 30.0 { 6.0 } else { 10.0 }).min(1.0);
 
@@ -2051,7 +2152,9 @@ impl Game {
                 // up, carries it back and climbs in (the scroll waits)
                 let site = &mut self.sites[s];
                 let t = t + dt;
-                let rest = level.ground_at(p.x, p.y - 30.0) - 11.0;
+                // (looked for from a little higher up, unless that is in the roof)
+                let from = if level.solid(p.x, p.y - 30.0) { p.y } else { p.y - 30.0 };
+                let rest = level.ground_at(p.x, from) - 11.0;
                 p.y += (rest - p.y) * (dt * 6.0).min(1.0);
                 p.tilt *= 1.0 - (dt * 6.0).min(1.0);
                 let x0 = p.x - 6.0 * p.face;
@@ -5350,6 +5453,17 @@ fn ease(u: f32) -> f32 {
 /// Where member k of a new-kind swarm is, in SCREEN px (add cam_x for the world),
 /// or None while it is still waiting to come on. The maths follows the art thread's
 /// patterns_preview.py.
+/// Tall maps: how far right of a camera path point the ship is that it gives the height for.
+const SHIP_LEAD: f32 = 10.0 * TILE;
+/// How far down the view a floor in a well has to be before the view waits there, and how
+/// far down a roof.
+const WELL_FLOOR: f32 = 16.0 * TILE;
+const WELL_ROOF: f32 = 8.0 * TILE;
+/// How much of the usual climb and dive speed up and down give on a slope.
+const SLOPE_NUDGE: f32 = 0.6;
+/// The fastest the view follows the land up or down, px/s.
+const VIEW_Y_SPEED: f32 = 400.0;
+
 /// Room above and below a dropped pickup (a ship is about 27 px high).
 const PICKUP_GAP: f32 = 75.0;
 

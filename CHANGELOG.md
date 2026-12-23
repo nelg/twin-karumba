@@ -13,6 +13,11 @@
   laser: half of what they drop is one until you have it. It points straight ahead again.
 - Dropped shields, lasers, lives and fuel keep clear of the land and roofs, so you can fetch
   them without crashing. An extra life in a deep cave no longer appears off the screen.
+- **Diagonals and wells** (levels 3 and 5): the view starts down or up a slope only when the
+  land under your ship does, and in a well it waits until there is no floor below you (or roof
+  above you). On a diagonal, push forward and down (or up) to start a dive (or climb): it goes
+  on when you let go, up and down move you within it, and pulling back ends it.
+- Fixed: the Midge could shoot up into the roof when it landed for a crate in a low tunnel.
 - Fighters no longer get stuck in a hill the scroll carries them into, and spinners go round
   buildings and rock walls instead of through them.
 - **Lives carry over** from level to level: spare ones are kept, lost ones aren't topped up. A
