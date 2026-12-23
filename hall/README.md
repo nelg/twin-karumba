@@ -13,6 +13,9 @@ npx wrangler login      # opens the browser once, to connect to your account
 npx wrangler deploy     # makes the database and puts the service online
 ```
 
+`wrangler.jsonc` puts the service on `karumba-hall.elm.nz`, which only works on the Cloudflare
+account that has that domain. On another account, change or remove the `routes` line first.
+
 The first deploy may ask you to pick a name for your `workers.dev` address. It ends with the
 service's address, such as `https://twin-karumba-hall.<your name>.workers.dev`. Then:
 
