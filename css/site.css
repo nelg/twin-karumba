@@ -180,3 +180,34 @@ header.site .brand img { width: auto; height: 22px; }
 .platform .yours { color: var(--accent-2); font-weight: 700; font-size: 0.9em; }
 .platform ol { padding-left: 1.2em; margin: 0.6em 0 0; color: var(--muted); }
 .hero h1 .badge { font-size: 0.32em; color: #ffd0f0; }
+
+/* hall of fame */
+.stars { white-space: nowrap; font-size: 1.25em; line-height: 1; letter-spacing: 0.08em; }
+.stars span { color: var(--border); }
+.stars .won { color: #d4dcff; }
+.stars .won.gold { color: #ffd24d; }
+.hall td { vertical-align: middle; }
+.hall .rank { color: var(--muted); }
+.hall .num { font-variant-numeric: tabular-nums; }
+.hall .pilot { font-weight: 700; }
+.hall .from { color: var(--muted); margin-left: 0.6em; }
+.hall .links { display: block; font-size: 0.9em; }
+.links a + a { margin-left: 1em; }
+.run { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.3em 1.5em; }
+.run h3 { margin: 0; font-size: 1.9em; color: var(--accent); }
+.facts { list-style: none; margin: 0.6em 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3em 1.5em; }
+.facts li { color: var(--muted); }
+.facts li::before { content: "★ "; color: var(--border); }
+.facts li.won { color: var(--text); }
+.facts li.won::before { color: #d4dcff; }
+.facts li.won:first-child::before { color: #ffd24d; }
+.mine { border-top: 1px solid var(--border); margin-top: 1.5em; padding-top: 0.5em; max-width: 32em; }
+.mine h4 { font-size: 1.2em; margin: 0.6em 0 0; }
+.mine label { display: block; margin: 0.8em 0; }
+.mine select, .mine input { display: block; width: 100%; margin-top: 0.2em; }
+.mine input {
+  font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 0.5em 0.7em;
+}
+.mine .bad { color: var(--danger); }
+button.btn { font: inherit; font-weight: 700; cursor: pointer; }

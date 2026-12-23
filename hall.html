@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twin Karumba hall of fame</title>
+<meta name="description" content="Everyone who has flown Twin Karumba all the way to the end, with recordings of their runs to watch.">
+<link rel="icon" type="image/png" href="images/icon.png">
+<link rel="stylesheet" href="css/site.css?v=3">
+<script src="js/hall.js?v=1" defer></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="index.html"><img src="images/icon.png" alt="">Twin Karumba</a>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="index.html#features">Features</a>
+      <a href="index.html#screenshots">Screenshots</a>
+      <a href="download.html">Download</a>
+      <a href="play/">Play in browser</a>
+      <a href="hall.html" aria-current="page">Hall of fame</a>
+      <a href="https://github.com/nelg/twin-karumba">Source code</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section>
+    <h2>Hall of fame <small>everyone who made it to the end</small></h2>
+    <p id="message" aria-live="polite">Loading…</p>
+    <noscript><p>The hall of fame needs JavaScript.</p></noscript>
+
+    <div id="run" class="run" hidden>
+      <h3 id="run-name"></h3>
+      <ul id="run-facts" class="facts"></ul>
+      <p id="run-line"></p>
+      <p id="run-links" class="links" hidden></p>
+      <div id="run-buttons" class="buttons"></div>
+
+      <form id="mine" class="mine" hidden>
+        <h4>This is your run</h4>
+        <p>Everything here is optional and public. Only this browser can change it.</p>
+        <label>Country <select name="country"></select></label>
+        <label>Social profile <select name="social"></select></label>
+        <label id="handle-label">Your name there <input name="handle" maxlength="41" autocomplete="off" spellcheck="false"></label>
+        <label>YouTube video of the run <input name="video" maxlength="200" autocomplete="off" placeholder="https://youtu.be/…"></label>
+        <p id="mine-message" aria-live="polite"></p>
+        <div class="buttons">
+          <button name="save" class="btn">Save</button>
+          <button name="remove" type="button" class="btn secondary">Remove my run</button>
+        </div>
+      </form>
+      <p><a href="hall.html" id="everyone">See everyone in the hall</a></p>
+    </div>
+
+    <p id="filter" hidden><label>Played on <select id="platform">
+      <option value="">anything</option><option value="pc">PC</option><option value="mobile">mobile</option>
+    </select></label></p>
+    <div id="list" class="table-wrap" hidden>
+      <table class="hall">
+        <thead><tr><th>#</th><th>Pilot</th><th>Stars</th><th>Score</th><th>Time</th><th>On</th><th>Recording</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>How to get in</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>Finish the game</h3>
+        <p>Fly to the end of the last level and the game offers to publish your run.
+        You need version 0.5.0 or later.</p>
+      </div>
+      <div class="card">
+        <h3>Three stars</h3>
+        <p>The gold star is for the whole game without a level code. The other two are for
+        losing no ships and for leaving no pilots behind. Stars rank first, then the score.</p>
+      </div>
+      <div class="card">
+        <h3>Watch any run</h3>
+        <p>A recording holds the controls the pilot pressed, and the game flies them again
+        in your browser. Hold right to speed it up.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    Twin Karumba by Glen Ogilvie. Source code on <a href="https://github.com/nelg/twin-karumba">GitHub</a>.
+  </div>
+</footer>
+</body>
+</html>
