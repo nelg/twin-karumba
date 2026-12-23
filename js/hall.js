@@ -61,6 +61,7 @@
   }
   // gold, and not one ship lost
   const legendary = (run) => (medal(run) == "gold" && run.deaths == 0 ? el("span", { className: "legendary", title: "Gold, and not one ship lost" }, "Legendary") : null);
+  const two_players = (run) => (run.name2 ? el("span", { className: "two", title: "Flown by two players together" }, "2 players") : null);
   const medal_badge = (kind) => el("span", { className: `medal ${kind}` }, `${kind[0].toUpperCase()}${kind.slice(1)}`);
 
   function watch_link(run, text, cls) {
@@ -115,8 +116,7 @@
       const first = !place[kind];
       place[kind] = (place[kind] ?? 0) + 1;
       const who = el("td", {}, link(own_address(run.id), names(run), "pilot"));
-      const badge = legendary(run);
-      if (badge) who.append(badge);
+      who.append(...[legendary(run), two_players(run)].filter(Boolean));
       if (run.country) who.append(el("span", { className: "from" }, country_names.of(run.country)));
       const links = [social_link(run), video_link(run)].filter(Boolean);
       if (links.length) who.append(el("span", { className: "links" }, ...links));
@@ -145,7 +145,7 @@
   function show_run(run) {
     document.title = `${names(run)} in the Twin Karumba hall of fame`;
     const kind = medal(run);
-    $("run-name").replaceChildren(...[names(run), medal_badge(kind), legendary(run)].filter(Boolean));
+    $("run-name").replaceChildren(...[names(run), medal_badge(kind), legendary(run), two_players(run)].filter(Boolean));
     $("run-facts").replaceChildren(...[
       ...feats(run).map(([yes, good, bad]) => el("li", { className: yes ? "won" : "" }, yes ? good : bad)),
     ]);
