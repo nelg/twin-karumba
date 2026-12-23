@@ -51,7 +51,7 @@
   ];
 
   const MEDALS = {
-    gold: "the whole game in one run without a level code, no more ships lost than lives earned and no pilot left behind",
+    gold: "the whole game in one run without a level code, 3 or more lives left (two players: 6) and no pilot left behind",
     silver: "the whole game in one run without a level code",
     bronze: "every level finished, over several runs",
   };
