@@ -9,8 +9,12 @@
   caves with falling icicles, a lava tunnel full of crushers, a deep well with a laser
   gallery at the bottom, and Fort Karumba, which the enemy has taken. Clear its aircraft out
   before you land the last canister.
-- Your laser points straight ahead again. A new ship has the laser and a full shield, as in
-  level 4.
+- You start with bullets, and so does each new ship, with a full shield. Shoot enemies for a
+  laser: half of what they drop is one until you have it. It points straight ahead again.
+- Dropped shields, lasers, lives and fuel keep clear of the land and roofs, so you can fetch
+  them without crashing. An extra life in a deep cave no longer appears off the screen.
+- Fighters no longer get stuck in a hill the scroll carries them into, and spinners go round
+  buildings and rock walls instead of through them.
 - **Lives carry over** from level to level: spare ones are kept, lost ones aren't topped up. A
   level code starts with 3.
 - **Winner screen** with a medal. Gold: the whole game with no level code, 3 or more lives

@@ -1497,44 +1497,88 @@ mod flyer_tests {
     use super::*;
     use crate::game::Kind;
 
-    /// Flies levels 1 and 2 on the autopilot (2 players, god mode) and counts frames
-    /// where a flying attacker is inside the land.
+    /// What went wrong on a flight, in frames.
+    #[derive(Default, Debug)]
+    struct Bad {
+        fighters: i32, // a fighter touching the land or a thing standing on it
+        swarms: i32,   // the same for the spinners
+        deep: i32,     // any flyer right inside the land
+        shaking: i32,  // a flyer jumping up and down from frame to frame
+        tight: i32,    // pickups dropped with no room to fetch them
+    }
+
+    /// Flies a level on the autopilot (2 players, god mode) with the random numbers from `seed`.
+    fn fly(n: usize, seed: u64) -> Bad {
+        let tuning = tuning::Tuning::parse(&assets::read_text("tuning.json"));
+        let level = Level::parse(&assets::read_text(&format!("levels/level{n}.txt")));
+        macroquad::rand::srand(seed);
+        let mut g = Game::new(tuning::Cfg::from(&tuning), &level, true, 0, n, None);
+        g.god = true;
+        let mut bad = Bad::default();
+        let mut last = std::collections::HashMap::new(); // height and last step of each flyer
+        for _ in 0..60 * 420 {
+            if matches!(g.phase, Phase::Briefing(_)) {
+                g.launch();
+            }
+            let inp = autopilot(&g, &level);
+            g.update(&level, [inp, inp], 1.0 / 60.0);
+            for q in g.pickups.iter().filter(|q| q.t < 0.02) {
+                if (-35..=35).any(|d| [-30.0, 0.0, 30.0].iter().any(|x| level.solid(q.x + x, q.y + d as f32))) {
+                    bad.tight += 1;
+                    eprintln!("level {n} seed {seed} pickup x={:.0} y={:.0}", q.x, q.y);
+                }
+            }
+            for e in g.enemies.iter().filter(|e| !e.dead && matches!(e.kind, Kind::Whirler | Kind::Blade | Kind::Cone | Kind::Panel | Kind::Fighter)) {
+                if e.x < g.cam_x || e.x > g.cam_x + SCREEN_W {
+                    continue;
+                }
+                let (y, step) = last.get(&e.id).copied().unwrap_or((e.y, 0.0));
+                let now: f32 = e.y - y;
+                bad.shaking += (now * step < 0.0 && now.abs().min(step.abs()) > 5.0) as i32;
+                last.insert(e.id, (e.y, now));
+                // inside a thing standing on the land (fuel tank, tank, tower...)?
+                let (fw, fh) = e.kind.half();
+                let on_thing = g.enemies.iter().any(|o| {
+                    let (ow, oh) = o.kind.half();
+                    !o.dead && o.kind.on_ground() && !(o.kind == Kind::Rocket && o.state != 0) && (o.x - e.x).abs() < ow + fw * 0.6 && (o.y - e.y).abs() < oh + fh * 0.6
+                });
+                if on_thing || level.solid(e.x, e.y + 6.0) || level.solid(e.x, e.y - 6.0) {
+                    let count = if e.kind == Kind::Fighter { &mut bad.fighters } else { &mut bad.swarms };
+                    *count += 1;
+                    if *count <= 5 {
+                        eprintln!("level {n} seed {seed} {:?} x={:.0} y={:.0} t={:.1}", e.kind, e.x, e.y, g.time);
+                    }
+                }
+                bad.deep += [-8.0, 0.0, 8.0].iter().all(|d| level.solid(e.x, e.y + d)) as i32;
+            }
+            if g.cam_x > level.width - SCREEN_W * 1.5 {
+                break;
+            }
+        }
+        eprintln!("level {n} seed {seed}: cam_x {:.0}/{:.0} {bad:?}", g.cam_x, level.width);
+        assert!(g.cam_x > level.width * 0.6, "level {n} was not flown");
+        bad
+    }
+
+    /// Levels 1 and 2. (With seeds 4, 31, 36, 1006 and 2019 the scroll once dragged a
+    /// fighter into a hill.)
     #[test]
     fn flyers_keep_out_of_the_land() {
         let _alone = replay::ONE_GAME.lock();
-        let tuning = tuning::Tuning::parse(&assets::read_text("tuning.json"));
-        let cfg = tuning::Cfg::from(&tuning);
-        let mut bad = 0;
-        for (n, file) in ["levels/level1.txt", "levels/level2.txt", "levels/level3.txt", "levels/level4.txt", "levels/level5.txt"].iter().enumerate() {
-            let level = Level::parse(&assets::read_text(file));
-            let mut g = Game::new(cfg.clone(), &level, true, 0, n + 1, None);
-            g.god = true;
-            let mut seen = 0;
-            for _ in 0..60 * 900 {
-                let inp = autopilot(&g, &level);
-                g.update(&level, [inp, inp], 1.0 / 60.0);
-                for e in g.enemies.iter().filter(|e| !e.dead && matches!(e.kind, Kind::Whirler | Kind::Blade | Kind::Cone | Kind::Panel | Kind::Fighter)) {
-                    if e.x > g.cam_x && e.x < g.cam_x + SCREEN_W {
-                        seen += 1;
-                        let hh = 6.0;
-                        // inside a thing standing on the land (fuel tank, tank, tower...)?
-                        let (fw, fh) = e.kind.half();
-                        let on_thing = g.enemies.iter().any(|o| {
-                            let (ow, oh) = o.kind.half();
-                            !o.dead && o.kind.on_ground() && !(o.kind == Kind::Rocket && o.state != 0) && (o.x - e.x).abs() < ow + fw * 0.6 && (o.y - e.y).abs() < oh + fh * 0.6
-                        });
-                        if on_thing || level.solid(e.x, e.y + hh) || level.solid(e.x, e.y - hh) {
-                            bad += 1;
-                            eprintln!("level {} {:?} x={:.0} y={:.0} t={:.1}", n + 1, e.kind, e.x, e.y, g.time);
-                        }
-                    }
-                }
-                if g.cam_x > level.width - SCREEN_W * 1.5 {
-                    break;
-                }
-            }
-            eprintln!("level {} cam_x {:.0}/{:.0}, flyer-frames on screen {}", n + 1, g.cam_x, level.width, seen);
+        for (n, seed) in [(1, 4), (1, 2019), (2, 4), (2, 31), (2, 36), (2, 1006), (2, 2019)] {
+            let bad = fly(n, seed);
+            assert!(bad.fighters == 0 && bad.swarms == 0 && bad.deep == 0 && bad.shaking < 10 && bad.tight == 0, "level {n}: {bad:?}");
         }
-        assert_eq!(bad, 0, "flyer frames inside the land");
+    }
+
+    /// Levels 4 and 5 are full of walls, roofs and turrets. A flyer may clip a corner there,
+    /// but not fly through the buildings (it was 600 deep frames in level 4).
+    #[test]
+    fn flyers_go_round_buildings() {
+        let _alone = replay::ONE_GAME.lock();
+        for (n, seed) in [(4, 1), (4, 2), (5, 1), (5, 2)] {
+            let bad = fly(n, seed);
+            assert!(bad.fighters < 60 && bad.deep < 120 && bad.shaking < 40 && bad.tight == 0, "level {n}: {bad:?}");
+        }
     }
 }

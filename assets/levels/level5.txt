@@ -12,7 +12,7 @@ bases: CANYON POST|GLACIER RELAY|CINDER DEPOT|DEEPWELL|FORT KARUMBA
 captured: 5
 radio_takeoff: green|FIVE BASES, FIVE CANISTERS. WE HOLD THE LINE HERE.|MIND THE WALLS, KARUMBA FLIGHT.
 radio_1: rhee|ALL FIVE SHIELDS ARE UP. THEY CAN NOT GET THROUGH.|IT IS OVER. COME ON DOWN, KARUMBA FLIGHT.
-start_kit: shield full_fuel lives=3 gun=green_laser
+start_kit: shield full_fuel lives=3 gun=bullets
 legend_new: tall map (see level 3); c a base's pad, waiting for a gallium canister from the crane; a | within 8 tiles of it holds the camera until the base's shield is up
 ---
 1h                                                d                                                                                                                            |          2g                                                                                                                                                                         |          3h                                                                                                                                                                               |          4k                                                                                                            |                              |            5                        a                                                                                                                                                    |                       !

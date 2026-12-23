@@ -694,6 +694,8 @@ pub struct Game {
     /// level 4: the stronger shield, in its own hue
     pub gallium_shield: bool,
     pub laser_adjust: f32,
+    /// level 5: ships start with bullets, and half of the pickups dropped are lasers
+    pub start_bullets: bool,
     pub pads: Vec<Vec2>, // landing pads (x, ground y), left to right
     /// base buildings; the last one is where the pilots walk in at the end
     pub buildings: Vec<Vec2>,
@@ -856,6 +858,7 @@ impl Game {
             panels: level.things.iter().filter_map(|t| Panel::from_thing(level, t)).collect(),
             gallium_shield: level.gallium_shield,
             laser_adjust: level.laser_adjust,
+            start_bullets: level.start_bullets,
             pads: level.things_of('_').map(|t| vec2(t.x(), level.ground_at(t.x(), t.y()))).collect(),
             buildings: level.things_of('B').map(|t| vec2(t.x(), level.ground_at(t.x(), t.y()))).collect(),
             storms: level
@@ -959,8 +962,8 @@ impl Game {
                 p.lives = g.cfg.lives;
                 p.fuel = 1.0;
                 p.shield = 1.0;
-                p.laser = true;
-                p.laser_green = true;
+                p.laser = !level.start_bullets;
+                p.laser_green = p.laser;
             }
         }
         if let Some(lives) = carry.and_then(|c| c.lives) {
@@ -1432,10 +1435,10 @@ impl Game {
         p.laser_target = None;
         if self.level_no >= 4 {
             // level 4 is too thick with enemies to survive bare, and is built round the
-            // laser: a new ship comes with both
+            // laser: a new ship comes with both (level 5: bullets, and the laser is a pickup)
             p.shield = 1.0;
-            p.laser = true;
-            p.laser_green = true;
+            p.laser = !self.start_bullets;
+            p.laser_green = p.laser;
             p.laser_hot = 0.0;
         }
     }
@@ -2884,6 +2887,7 @@ impl Game {
                     let tx = cam + e.ox;
                     let d = vec2(tx - e.x, e.oy - e.y);
                     let sp = cfg.fighter_speed * cfg.l2_fighter_speed;
+                    let (from_x, from_y) = (e.x, e.y);
                     // turn towards the target point; keep the nose pointing left-ish
                     let want = d.y.datan2(d.x);
                     let mut diff = want - e.ang;
@@ -2906,6 +2910,9 @@ impl Game {
                     }
                     // never drift off the left of the screen
                     e.x = e.x.max(cam + 40.0);
+                    // the scroll can carry it into a hill or a tank: rise (or dip) clear of it
+                    e.lift = 0.0;
+                    e.y = steer_clear(level, &obstacles, e, from_x, from_y, e.y, cam_y, dt);
                     if e.cd <= cfg.l2_fighter_warn && e.state == 10 {
                         e.state = 11; // nose glows: about to fire
                     }
@@ -3675,7 +3682,7 @@ impl Game {
             self.open_next_gate(level, x);
         }
         let mut blasts: Vec<(f32, f32, Option<usize>)> = Vec::new();
-        self.kill_one(k, by, &mut blasts);
+        self.kill_one(level, k, by, &mut blasts);
         // balloon blasts chain: anything touching the explosion dies
         while let Some((x, y, owner)) = blasts.pop() {
             let r = self.cfg.balloon_blast;
@@ -3684,7 +3691,7 @@ impl Game {
             for j in 0..self.enemies.len() {
                 let e = &self.enemies[j];
                 if !e.dead && vec2(e.x - x, e.y - y).length() < r + e.kind.half().0 * 0.5 {
-                    self.kill_one(j, owner, &mut blasts);
+                    self.kill_one(level, j, owner, &mut blasts);
                 }
             }
             for s in &mut self.shots {
@@ -3711,7 +3718,7 @@ impl Game {
         }
     }
 
-    fn kill_one(&mut self, k: usize, by: Option<usize>, blasts: &mut Vec<(f32, f32, Option<usize>)>) {
+    fn kill_one(&mut self, level: &Level, k: usize, by: Option<usize>, blasts: &mut Vec<(f32, f32, Option<usize>)>) {
         let e = &mut self.enemies[k];
         if e.dead {
             return;
@@ -3795,7 +3802,7 @@ impl Game {
             // extra lives by score: drop a 1UP for this player
             if pl.score >= pl.next_life {
                 pl.next_life += self.cfg.life_every;
-                let (cx, cy) = (self.cam_x + SCREEN_W * 0.8, 200.0);
+                let (cx, cy) = self.pickup_spot(level, self.cam_x + SCREEN_W * 0.8, self.cam_y + 200.0);
                 self.pickups.push(Pickup { owner: p, kind: PickKind::Life, x: cx, y: cy, t: 0.0, dead: false });
             }
             // random pickup drops, only what this player can use
@@ -3814,7 +3821,7 @@ impl Game {
                 let want_laser = !pl.laser && !self.midge;
                 let pk = if pl.shield < 0.34 && r < 0.4 {
                     Some(PickKind::Shield)
-                } else if want_laser && r > 0.8 {
+                } else if want_laser && r > if self.start_bullets { 0.5 } else { 0.8 } {
                     Some(PickKind::Laser)
                 } else if want_fuel {
                     Some(PickKind::Fuel)
@@ -3823,12 +3830,30 @@ impl Game {
                 } else {
                     None
                 };
-                let py = if kind.ground() { y - 30.0 } else { y };
                 if let Some(pk) = pk {
+                    let (x, py) = self.pickup_spot(level, x, if kind.ground() { y - 30.0 } else { y });
                     self.pickups.push(Pickup { owner: p, kind: pk, x, y: py, t: 0.0, dead: false });
                 }
             }
         }
+    }
+
+    /// Where a pickup dropped at (x, y) goes: the nearest height with room for a ship to
+    /// fetch it without hitting the land, a roof or something standing on them.
+    fn pickup_spot(&self, level: &Level, x: f32, y: f32) -> (f32, f32) {
+        let things: Vec<Obstacle> = self.enemies.iter().filter(|e| !e.dead && e.kind.on_ground() && (e.x - x).abs() < 160.0).map(Obstacle::of).collect();
+        let solid = |x: f32, y: f32| level.solid(x, y) || things.iter().any(|o| x > o.0 && x < o.1 && y > o.2 && y < o.3);
+        let (top, bot) = (self.cam_y + HUD_H + 20.0, self.cam_y + SCREEN_H - 20.0);
+        let y = y.clamp(top, bot);
+        // as much room as there is: the whole gap, or less where it is narrow
+        for gap in [PICKUP_GAP, 60.0, 45.0, 30.0] {
+            let clear = |y: f32| (-4..=4).all(|i| (0..=8).all(|j| !solid(x + i as f32 * 15.0, y - gap + j as f32 * gap / 4.0)));
+            let spot = (0..40).flat_map(|i| [y - i as f32 * 6.0, y + i as f32 * 6.0]).find(|&y| y >= top && y <= bot && clear(y));
+            if let Some(y) = spot {
+                return (x, y);
+            }
+        }
+        (x, y)
     }
 
     /// Level 3: spiders, boulders, laser gates, crushers, carts and webs.
@@ -5325,6 +5350,9 @@ fn ease(u: f32) -> f32 {
 /// Where member k of a new-kind swarm is, in SCREEN px (add cam_x for the world),
 /// or None while it is still waiting to come on. The maths follows the art thread's
 /// patterns_preview.py.
+/// Room above and below a dropped pickup (a ship is about 27 px high).
+const PICKUP_GAP: f32 = 75.0;
+
 /// A thing standing on the land, as a box flyers keep out of: (left, right, top, bottom).
 #[derive(Clone, Copy)]
 struct Obstacle(f32, f32, f32, f32);
@@ -5379,9 +5407,25 @@ fn steer_clear(level: &Level, obs: &[Obstacle], e: &mut Enemy, from_x: f32, from
     let mid = e.x + dir * (AHEAD - 16.0) * 0.5;
     let (top, bot) = open_band(level, obs, mid, from_y, AHEAD * 0.5 + 8.0, (fw, hh), cam_y);
     let (lo, hi) = (top + hh + ROOM, bot - hh - ROOM);
-    let need = if hi < lo { (lo + hi) * 0.5 } else { want.clamp(lo, hi) } - want;
+    let mut need = if hi < lo { (lo + hi) * 0.5 } else { want.clamp(lo, hi) } - want;
+    // a wall across its way (the band says nothing about those): over or under it,
+    // whichever is nearer
+    let hits = |x: f32, y: f32| level.solid(x, y) || level.solid(x, y - hh) || level.solid(x, y + hh);
+    let wall = |y: f32| (0..6).map(|i| e.x + dir * i as f32 * 16.0).find(|&x| hits(x, y));
+    let blocked = wall(from_y);
+    if let Some(x) = blocked {
+        let on_view = |y: f32| y > cam_y + HUD_H + hh && y < cam_y + SCREEN_H - hh;
+        let ways = || (1..60).flat_map(|i| [from_y - i as f32 * 8.0, from_y + i as f32 * 8.0]).filter(|&y| on_view(y));
+        let clear = ways().find(|&y| wall(y - ROOM).is_none() && wall(y + ROOM).is_none());
+        if let Some(y) = clear.or_else(|| ways().find(|&y| !hits(x, y - ROOM) && !hits(x, y + ROOM))) {
+            need = y - want;
+        }
+    }
     let step = RATE * dt;
     e.lift += (need - e.lift).clamp(-step, step);
+    if blocked.is_none() && [-ROOM, ROOM].iter().any(|d| wall(want + e.lift + d).is_some()) {
+        e.lift = from_y - want; // not back into it until it is past
+    }
     // whatever the easing says, it never ends up inside the land right where it is
     let y = want + e.lift;
     let (t0, b0) = open_band(level, obs, e.x, from_y, 6.0, (fw, hh), cam_y);

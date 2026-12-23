@@ -23,7 +23,7 @@ use macroquad::prelude::*;
 /// Add 1 when a change to the code or the tuning makes old recordings go wrong, and make
 /// `tests/all-levels.tkr` again (see the README). Players then lose the runs they kept for
 /// the hall of fame, so avoid it where you can.
-const RULES: u8 = 1;
+const RULES: u8 = 2;
 
 const MAGIC: &[u8; 4] = b"TKR1";
 /// Frame times are counted in these, so that 60, 120 and 144 Hz all come out whole.
@@ -479,8 +479,37 @@ mod tests {
         assert_eq!(play.next_level(1), None);
     }
 
-    /// The autopilot's flight through every level, recorded earlier (with TK_GOD and
-    /// TK_BANK_DOWN). If this fails, old recordings don't play right any more: see `RULES`.
+    /// Makes `tests/all-levels.tkr` again (after adding 1 to `RULES`):
+    /// `cargo test --release record_all_levels -- --ignored`
+    #[test]
+    #[ignore]
+    fn record_all_levels() {
+        let _alone = ONE_GAME.lock();
+        let cfg = crate::tuning::Cfg::from(&crate::tuning::Tuning::parse(&crate::assets::read_text("tuning.json")));
+        let mut rec = Recorder::default();
+        let mut carry = None;
+        for n in 0..5 {
+            let level = Level::parse(&crate::assets::read_text(&format!("levels/level{}.txt", n + 1)));
+            let start = Start { level: n, map: level.hash, two: false, hiscore: 0, carry, seed: 1001 + n as u64 };
+            rec.start(&start, n == 0);
+            let mut game = start.begin(&cfg, &level);
+            game.god = true;
+            game.debug_bank = true;
+            let mut left = 60 * 900;
+            while game.code_t <= 8.0 {
+                let acts = if matches!(game.phase, Phase::Briefing(t) if t > 2.0) { LAUNCH } else { 0 };
+                let f = rec.frame(&game, acts, [crate::autopilot(&game, &level), Input::default()], 1.0 / 60.0);
+                apply(&mut game, &level, &f);
+                left -= 1;
+                assert!(left > 0, "level {} isn't finished", n + 1);
+            }
+            carry = Some(Carry { scores: [game.players[0].score, 0], lives: Some([game.players[0].lives, cfg.lives]) });
+        }
+        std::fs::write("tests/all-levels.tkr", rec.file()).unwrap();
+    }
+
+    /// The autopilot's flight through every level, recorded earlier (see
+    /// `record_all_levels`). If this fails, old recordings don't play right any more: see `RULES`.
     #[test]
     fn old_recordings_still_play() {
         let _alone = ONE_GAME.lock();
