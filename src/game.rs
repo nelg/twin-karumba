@@ -667,6 +667,8 @@ pub struct Game {
     pub bases: Vec<Base>,
     /// ships lost so far on this level (both players)
     pub deaths: u32,
+    /// lives earned so far on this level (both players)
+    pub earned: u32,
     pub fx: Fx,
     pub level_no: usize,
     pub bank_dead: bool,
@@ -830,6 +832,7 @@ impl Game {
             sites,
             bases,
             deaths: 0,
+            earned: 0,
             fx: Fx::default(),
             level_no,
             bank_dead: false,
@@ -2111,6 +2114,7 @@ impl Game {
         match kind {
             HoistKind::Pilot => {
                 p.lives += 1;
+                self.earned += 1;
                 self.message = Some(("PILOT RESCUED  +1 LIFE".into(), 2.0));
                 self.sfx_queue.push(("extra-life", 0.8));
             }
@@ -4280,6 +4284,7 @@ impl Game {
                         }
                         PickKind::Life => {
                             p.lives += 1;
+                            self.earned += 1;
                             "extra-life"
                         }
                         PickKind::Laser => {

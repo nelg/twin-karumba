@@ -35,18 +35,19 @@ curl -X DELETE -H "Authorization: Bearer <password>" <address>/runs/<id>
 The id is in the address of the run's page (`hall.html?run=<id>`). To update the service after
 a change, run `npx wrangler deploy` again; the runs stay.
 
-- **Medals:** gold is the whole game with no level code, no ships lost and no pilot left
-  behind. Silver is the whole game with no level code. Bronze is every level finished with
+- **Medals:** gold is the whole game with no level code, no more ships lost than lives
+  earned, and no pilot left behind. The page adds a Legendary badge to gold without a single
+  ship lost. Silver is the whole game with no level code. Bronze is every level finished with
   the help of level codes. Within a medal, the highest score comes first.
 - **Bronze recordings:** the game keeps the highest scoring run of each level on the player's
   device, and joins them into one recording. Nobody gets in without a finished run of every
   level. Kept runs survive updates, unless the level or the rules of the game change.
-- **What it keeps:** name, score, ships lost, pilots left behind, time, platform, date and the recording, and the
+- **What it keeps:** name, score, ships lost, lives earned, pilots left behind, time, platform, date and the recording, and the
   country, social name and video that the player adds. All of it is public. It doesn't keep
   addresses: to limit runs per day it counts a hash that changes daily.
 - **Limits:** 20 runs a day from one address, 400 a day in all, 1.5 MB a recording.
 - **Trust:** whether a level code was used comes from the recording, and so do time and
-  platform. Score, ships lost and pilots left behind are what the game reports, so someone
+  platform. Score, ships lost, lives earned and pilots left behind are what the game reports, so someone
   could fake them. The recording is there for anyone to check.
 - **Video links:** only to the sites in `VIDEO_SITES` in `src/index.js` (the same list is in
   the website's `js/hall.js`).

@@ -17,6 +17,8 @@ pub struct Run {
     pub skipped: bool,
     /// ships lost, by both players
     pub deaths: u32,
+    /// lives earned, by both players
+    pub earned: u32,
     /// pilots who were not picked up
     pub left: u32,
     /// flown with touch controls: "mobile", else "PC"
@@ -29,6 +31,7 @@ impl Run {
     /// A level is over: add up what happened in it.
     pub fn add(&mut self, g: &Game) {
         self.deaths += g.deaths;
+        self.earned += g.earned;
         self.left += g.pilots_left();
         self.secs += g.time;
         self.skipped |= g.god;
@@ -40,13 +43,24 @@ impl Run {
         !self.code && !self.skipped
     }
 
+    /// No more ships lost than lives earned. (Every level starts again with 3 lives, so
+    /// this counts over the whole game: in the end you'd still have your first 3.)
+    pub fn lives_kept(&self) -> bool {
+        self.deaths <= self.earned
+    }
+
     pub fn medal(&self) -> Option<Medal> {
         match self {
             r if r.skipped => None,
             r if r.code => Some(Medal::Bronze),
-            r if r.deaths > 0 || r.left > 0 => Some(Medal::Silver),
+            r if !r.lives_kept() || r.left > 0 => Some(Medal::Silver),
             _ => Some(Medal::Gold),
         }
+    }
+
+    /// An extra badge: gold, and not one ship lost.
+    pub fn legendary(&self) -> bool {
+        self.medal() == Some(Medal::Gold) && self.deaths == 0
     }
 
     pub fn platform(&self) -> &'static str {
@@ -54,7 +68,8 @@ impl Run {
     }
 }
 
-/// Gold: the whole game with no level code, no ships lost and no pilot left behind.
+/// Gold: the whole game with no level code, no more ships lost than lives earned, and no
+/// pilot left behind.
 /// Silver: the whole game with no level code. Bronze: got to the end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Medal {
@@ -66,6 +81,15 @@ pub enum Medal {
 impl Medal {
     pub fn name(self) -> &'static str {
         ["GOLD", "SILVER", "BRONZE"][self as usize]
+    }
+
+    /// What it takes, in two lines.
+    pub fn how(self) -> [&'static str; 2] {
+        match self {
+            Medal::Gold => ["THE WHOLE GAME IN 1 RUN, NO LEVEL CODES,", "EARN A LIFE FOR EVERY SHIP LOST, SAVE EVERY PILOT"],
+            Medal::Silver => ["THE WHOLE GAME IN 1 RUN, NO LEVEL CODES", ""],
+            Medal::Bronze => ["EVERY LEVEL FINISHED, WITH LEVEL CODES", ""],
+        }
     }
 
     pub fn color(self) -> Color {
@@ -87,6 +111,25 @@ impl Medal {
         draw_circle(x, y, r * 0.7, shade(0.8));
         star_in(x, y, r * 0.55, 0.0, shade(1.0), Color::new((c.r + 1.0) / 2.0, (c.g + 1.0) / 2.0, (c.b + 1.0) / 2.0, 1.0));
     }
+}
+
+pub const LEGENDARY: Color = Color::new(0.8, 0.5, 1.0, 1.0);
+
+/// The Legendary badge: a violet gem with a gold star. `t`: a slow shimmer.
+pub fn draw_legendary(x: f32, y: f32, r: f32, t: f32) {
+    let c = LEGENDARY;
+    let corner = |k: usize, q: f32| {
+        let a = k as f32 * std::f32::consts::FRAC_PI_3 - std::f32::consts::FRAC_PI_2;
+        vec2(x + q * a.dcos(), y + q * a.dsin())
+    };
+    draw_circle(x, y, r * 1.35, Color::new(c.r, c.g, c.b, 0.12 + 0.06 * (t * 2.0).dsin()));
+    draw_poly(x, y, 6, r * 1.1, 30.0, Color::new(1.0, 0.82, 0.25, 1.0));
+    for k in 0..6 {
+        // each side of the gem catches the light in turn
+        let k_light = 0.5 + 0.22 * (t * 2.0 + k as f32 * std::f32::consts::FRAC_PI_3).dsin();
+        draw_triangle(vec2(x, y), corner(k, r * 0.96), corner(k + 1, r * 0.96), Color::new(c.r * k_light, c.g * k_light, c.b * k_light, 1.0));
+    }
+    star_in(x, y, r * 0.6, 0.0, Color::new(1.0, 0.82, 0.25, 1.0), Color::new(1.0, 0.93, 0.6, 1.0));
 }
 
 /// The corners of a five-pointed star.
@@ -131,6 +174,24 @@ fn fireworks(t: f32) {
     }
 }
 
+/// What each medal takes: on the game over and hall of fame screens.
+pub fn draw_medal_help(y: f32, t: f32) {
+    let (x, w, h) = (SCREEN_W / 2.0 - 148.0, 296.0, 124.0);
+    draw_rectangle(x, y, w, h, Color::new(0.06, 0.05, 0.12, 0.88));
+    draw_rectangle_lines(x, y, w, h, 2.0, Medal::Gold.color());
+    draw_text_px_centered("FINISH THE GAME, WIN A MEDAL", SCREEN_W / 2.0, y + 9.0, 2.0, Medal::Gold.color(), None);
+    for (i, m) in [Medal::Gold, Medal::Silver, Medal::Bronze].into_iter().enumerate() {
+        let row = y + 38.0 + i as f32 * 23.0;
+        m.draw(x + 18.0, row + 3.0, 6.5);
+        let [a, b] = m.how();
+        draw_text_px(&format!("{}: {a}", m.name()), x + 34.0, row - 5.0, 1.0, m.color(), None);
+        draw_text_px(b, x + 34.0, row + 5.0, 1.0, WHITE, None);
+    }
+    let row = y + 38.0 + 3.0 * 23.0;
+    draw_legendary(x + 18.0, row + 1.0, 7.0, t);
+    draw_text_px("LEGENDARY: GOLD, AND NOT ONE SHIP LOST", x + 34.0, row - 2.0, 1.0, LEGENDARY, None);
+}
+
 /// The winner screen: the war is over. `watched`: the end of a recording.
 pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
     let cx = SCREEN_W / 2.0;
@@ -158,7 +219,7 @@ pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
     // how it was flown: these three decide the medal
     let rows = [
         ("NO LEVEL CODES", run.full(), if run.code { "STARTED FROM A LEVEL CODE".into() } else if run.skipped { "SKIPPED AHEAD".into() } else { "FLOWN FROM LEVEL 1 TO THE END".to_string() }),
-        ("NO SHIPS LOST", run.deaths == 0, match run.deaths { 0 => "NOT A SCRATCH".into(), 1 => "1 SHIP LOST".into(), d => format!("{d} SHIPS LOST") }),
+        ("EVERY LIFE EARNED BACK", run.lives_kept(), if run.deaths == 0 { "NO SHIPS LOST".into() } else { format!("SHIPS LOST: {}   LIVES EARNED: {}", run.deaths, run.earned) }),
         ("NO PILOT LEFT BEHIND", run.left == 0, match run.left { 0 => "EVERYONE IS HOME".into(), 1 => "1 PILOT LEFT BEHIND".into(), d => format!("{d} PILOTS LEFT BEHIND") }),
     ];
     for (i, (what, won, note)) in rows.iter().enumerate() {
@@ -181,11 +242,19 @@ pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
         m.draw(x, 452.0 - drop, 24.0);
         draw_text_px_centered(&format!("{} MEDAL", m.name()), x, 488.0, 3.0, m.color(), sh);
         let next = match m {
-            Medal::Gold => "A PERFECT RUN",
-            Medal::Silver => "FOR GOLD: LOSE NO SHIPS, LEAVE NO PILOT BEHIND",
+            Medal::Gold if run.legendary() => "THE BEST THERE IS",
+            Medal::Gold => "FOR THE LEGENDARY BADGE: DON'T LOSE A SHIP",
+            Medal::Silver => "FOR GOLD: EARN A LIFE FOR EVERY SHIP LOST, SAVE EVERY PILOT",
             Medal::Bronze => "FOR SILVER: START FROM LEVEL 1, WITHOUT A CODE",
         };
         draw_text_px_centered(next, x, 510.0, 1.0, WHITE, None);
+        if run.legendary() && t > 4.2 {
+            let x = cx + 294.0;
+            let k = 1.0 + (1.0 - ((t - 4.2) / 0.35).min(1.0)).powi(2) * 0.8;
+            draw_legendary(x, 440.0, 26.0 * k, t);
+            draw_text_px_centered("LEGENDARY", x, 488.0, 3.0, LEGENDARY, sh);
+            draw_text_px_centered("GOLD, AND NOT ONE SHIP LOST", x, 510.0, 1.0, WHITE, None);
+        }
     }
     if t > 3.4 {
         let mut y = 402.0;
@@ -211,7 +280,11 @@ mod tests {
     fn medals() {
         let run = Run::default();
         assert_eq!(run.medal(), Some(Medal::Gold));
-        assert_eq!(Run { deaths: 1, ..run.clone() }.medal(), Some(Medal::Silver));
+        assert!(run.legendary());
+        assert!(!Run { deaths: 1, earned: 1, ..run.clone() }.legendary());
+        assert!(!Run { left: 1, ..run.clone() }.legendary());
+        assert_eq!(Run { deaths: 2, earned: 2, ..run.clone() }.medal(), Some(Medal::Gold));
+        assert_eq!(Run { deaths: 3, earned: 2, ..run.clone() }.medal(), Some(Medal::Silver));
         assert_eq!(Run { left: 1, ..run.clone() }.medal(), Some(Medal::Silver));
         assert_eq!(Run { code: true, ..run.clone() }.medal(), Some(Medal::Bronze));
         assert_eq!(Run { skipped: true, ..run }.medal(), None);

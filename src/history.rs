@@ -20,6 +20,7 @@ pub struct Piece {
     pub points: [i32; 2],
     pub two: bool,
     pub deaths: u32,
+    pub earned: u32,
     pub left: u32,
     pub secs: f32,
     /// a recording of just this level
@@ -33,7 +34,7 @@ impl Piece {
 
     fn text(&self) -> String {
         let [a, b] = self.points;
-        format!("{a} {b} {} {} {} {}\n{}\n", self.two as u8, self.deaths, self.left, self.secs, STANDARD.encode(&self.file))
+        format!("{a} {b} {} {} {} {} {}\n{}\n", self.two as u8, self.deaths, self.left, self.secs, self.earned, STANDARD.encode(&self.file))
     }
 
     /// None if it's damaged. `fits` says if it still plays on this version of the game.
@@ -41,9 +42,9 @@ impl Piece {
         let mut lines = text.lines();
         let n: Vec<f32> = lines.next()?.split(' ').map_while(|x| x.parse().ok()).collect();
         // (whole numbers this small are exact in an f32)
-        let [a, b, two, deaths, left, secs] = n[..] else { return None };
+        let [a, b, two, deaths, left, secs, earned] = n[..] else { return None };
         let file = STANDARD.decode(lines.next()?).ok()?;
-        Some(Piece { points: [a as i32, b as i32], two: two != 0.0, deaths: deaths as u32, left: left as u32, secs, file })
+        Some(Piece { points: [a as i32, b as i32], two: two != 0.0, deaths: deaths as u32, earned: earned as u32, left: left as u32, secs, file })
     }
 }
 
@@ -78,6 +79,7 @@ pub fn join(pieces: &[Piece], touch: bool) -> Option<(Run, Vec<u8>)> {
     for p in pieces {
         points = [points[0] + p.points[0], points[1] + p.points[1]];
         run.deaths += p.deaths;
+        run.earned += p.earned;
         run.left += p.left;
         run.secs += p.secs;
     }
@@ -98,7 +100,7 @@ mod tests {
         let start = |level: usize, carry| replay::Start { level, map: levels[level].hash, two: false, hiscore: 0, carry, seed: 7 + level as u64 };
         rec.start(&start(0, None), true);
         rec.start(&start(level, Some([5, 6])), false);
-        Piece { points: [points, 0], two: false, deaths: 1, left: 2, secs: 61.25, file: rec.level_file() }
+        Piece { points: [points, 0], two: false, deaths: 1, earned: 3, left: 2, secs: 61.25, file: rec.level_file() }
     }
 
     #[test]
@@ -109,7 +111,7 @@ mod tests {
         assert_eq!(Piece::parse("12 what"), None);
 
         let (run, file) = join(&[piece(0, 100, &levels), piece(1, 50, &levels)], true).unwrap();
-        assert_eq!((run.scores, run.deaths, run.left, run.secs), (vec![(0, 150)], 2, 4, 122.5));
+        assert_eq!((run.scores, run.deaths, run.earned, run.left, run.secs), (vec![(0, 150)], 2, 6, 4, 122.5));
         assert_eq!(replay::Playback::check(&file, &levels), Ok(vec![0, 1]));
         levels[1].hash += 1;
         assert!(replay::Playback::check(&file, &levels).unwrap_err().starts_with("LEVEL 2 HAS CHANGED"));

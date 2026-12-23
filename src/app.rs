@@ -1044,14 +1044,15 @@ async fn main() {
                     }
                     match game.phase {
                         Phase::Clear(t) if t > 8.0 => next = Some(after_game(&game.scores(), &mut table, auto_name(&tc), String::new())),
-                        Phase::Over(t) if t > 4.0 => next = Some(after_game(&game.scores(), &mut table, auto_name(&tc), String::new())),
+                        // (time to read what the medals take, or fire)
+                        Phase::Over(t) if t > 9.0 || (t > 2.5 && fire_now) => next = Some(after_game(&game.scores(), &mut table, auto_name(&tc), String::new())),
                         // level 1 done: the code is showing; fire (or a few seconds) goes on to level 2
                         Phase::Landing(_) if game.code_t > 8.0 || (game.code_t > 1.8 && fire_now) => {
                             run.add(game);
                             run.touch |= tc.enabled;
                             if !run.skipped || hall.test {
                                 let two = game.players[1].joined;
-                                let piece = history::Piece { points: rec.points(game), two, deaths: game.deaths, left: game.pilots_left(), secs: game.time, file: rec.level_file() };
+                                let piece = history::Piece { points: rec.points(game), two, deaths: game.deaths, earned: game.earned, left: game.pilots_left(), secs: game.time, file: rec.level_file() };
                                 history::keep(*lvl, &piece, &levels);
                             }
                             if *lvl + 1 < levels.len() {
@@ -1165,6 +1166,9 @@ async fn main() {
                     }
                 }
                 game.draw_message();
+                if let Phase::Over(t) = game.phase {
+                    run::draw_medal_help(296.0, t);
+                }
                 if watch.is_some() {
                     draw_text_px_centered("RECORDING    HOLD RIGHT: FASTER    P: PAUSE    ESC: STOP", SCREEN_W / 2.0, SCREEN_H - 14.0, 1.0, Color::new(1.0, 1.0, 0.7, 0.8), Some(BLACK));
                 }

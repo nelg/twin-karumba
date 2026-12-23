@@ -247,7 +247,7 @@ impl Publish {
     }
 
     fn send(&mut self, hall: &Hall) {
-        let mut a = format!("{}/runs?name={}&deaths={}&left={}", hall.url, escape(&self.names[0]), self.entry.deaths, self.entry.left);
+        let mut a = format!("{}/runs?name={}&deaths={}&earned={}&left={}", hall.url, escape(&self.names[0]), self.entry.deaths, self.entry.earned, self.entry.left);
         a += &format!("&score={}", self.entry.scores.first().map_or(0, |s| s.1));
         if let Some(s) = self.entry.scores.get(1) {
             a += &format!("&score2={}", s.1);
@@ -264,6 +264,7 @@ impl Publish {
         let (gold, soft) = (Color::new(1.0, 0.85, 0.3, 1.0), Color::new(0.8, 0.85, 1.0, 1.0));
         draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.02, 0.01, 0.06, 0.72));
         draw_text_px_centered("HALL OF FAME", cx, 84.0, 6.0, gold, sh);
+        crate::run::draw_medal_help(396.0, clock);
         // test runs have none, and go in as bronze
         let medal = self.run.medal().unwrap_or(Medal::Bronze);
         for side in [-1.0, 1.0] {
@@ -308,6 +309,9 @@ impl Publish {
             }
             Step::Placed(_) => {
                 draw_text_px_centered(&format!("YOU ARE IN, WITH {}!", medal.name()), cx, 176.0, 5.0, medal.color(), sh);
+                if self.run.legendary() {
+                    draw_text_px_centered("AND THE LEGENDARY BADGE", cx, 210.0, 2.0, crate::run::LEGENDARY, sh);
+                }
                 draw_text_px_centered("ADD YOUR COUNTRY, A SOCIAL NAME OR A VIDEO,", cx, 236.0, 2.0, WHITE, sh);
                 draw_text_px_centered("AND SHARE THE LINK TO YOUR RUN, ON YOUR PAGE.", cx, 258.0, 2.0, WHITE, sh);
                 ("OPEN MY PAGE", "DONE")

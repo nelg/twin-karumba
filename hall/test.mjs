@@ -29,11 +29,11 @@ async function call(method, path, body, key) {
     const answer = await fetch(HALL + path, { method, body, headers });
     return { status: answer.status, json: await answer.json() };
 }
-const post = (file, more = "name=glen&score=1234&deaths=0&left=0") => call("POST", `/runs?${more}`, file);
+const post = (file, more = "name=glen&score=1234&deaths=0&earned=0&left=0") => call("POST", `/runs?${more}`, file);
 const all = [1, 2, 3, 4, 5];
 
 const file = recording(all, { touch: true });
-const good = await post(file, "name=%3Cb%3Eglen%20o!&score=1234&deaths=0&left=2");
+const good = await post(file, "name=%3Cb%3Eglen%20o!&score=1234&deaths=0&earned=0&left=2");
 assert.equal(good.status, 201);
 const { id, key } = good.json;
 assert.equal((await post(file)).status, 409, "the same run twice");
@@ -50,16 +50,16 @@ assert.ok(back.equals(file), "the recording comes back as it was sent");
 assert.equal((await post(Buffer.from("hello"))).status, 400);
 assert.equal((await post(recording([1, 2, 3]))).status, 400, "not to the end");
 assert.equal((await post(recording([1, 5]))).status, 400, "a level missing");
-assert.equal((await post(recording(all), "name=x&score=-5&deaths=0&left=0")).status, 400);
+assert.equal((await post(recording(all), "name=x&score=-5&deaths=0&earned=0&left=0")).status, 400);
 
 assert.equal((await post(recording([4, 5]))).status, 400, "part of the game");
 assert.equal((await post(undefined)).status, 400, "nothing about the run");
 
 // the best run of each level, joined: bronze
-const code = await post(recording(all, { joined: true }), "name=code&score=99999&deaths=0&left=0");
+const code = await post(recording(all, { joined: true }), "name=code&score=99999&deaths=0&earned=0&left=0");
 assert.equal(code.status, 201);
 assert.equal((await call("GET", `/runs/${code.json.id}`)).json.codes, 1);
-const gold = await post(recording(all), "name=gold&score=10&deaths=0&left=0");
+const gold = await post(recording(all), "name=gold&score=10&deaths=2&earned=2&left=0");
 
 // its owner fills in the rest; nobody else can
 const more = JSON.stringify({ country: "NZ", social: "youtube", handle: "glen", video: "https://www.tiktok.com/@glen/video/123" });

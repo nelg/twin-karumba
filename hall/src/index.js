@@ -8,8 +8,8 @@
 //   PATCH  /runs/<id>            its owner adds a country, social name or video (JSON)
 //   DELETE /runs/<id>            its owner takes it down; so can the admin key
 //
-// Medals: gold is the whole game with no level code, no ships lost and no pilot left
-// behind, silver the whole game with no level code, bronze everyone else who got to the
+// Medals: gold is the whole game with no level code, no more ships lost than lives earned
+// and no pilot left behind, silver the whole game with no level code, bronze everyone else who got to the
 // end. A bronze recording is the player's best run of each level, joined by the game.
 // Nobody gets in without a recording of every level.
 //
@@ -37,7 +37,7 @@ const TABLES = [
     `CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, at INTEGER NOT NULL, key_hash TEXT NOT NULL, file_hash TEXT NOT NULL UNIQUE,
         version TEXT NOT NULL, name TEXT NOT NULL, name2 TEXT, score INTEGER NOT NULL, score2 INTEGER,
-        secs INTEGER NOT NULL, codes INTEGER NOT NULL, deaths INTEGER NOT NULL, left_behind INTEGER NOT NULL,
+        secs INTEGER NOT NULL, codes INTEGER NOT NULL, deaths INTEGER NOT NULL, earned INTEGER NOT NULL, left_behind INTEGER NOT NULL,
         platform TEXT NOT NULL, country TEXT, social TEXT, handle TEXT, video TEXT)`,
     `CREATE TABLE IF NOT EXISTS recordings (id TEXT PRIMARY KEY, data BLOB NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS sent (day TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, who))`,
@@ -149,6 +149,7 @@ async function post_run(request, env, params) {
         secs: run.secs,
         codes: run.one_go ? 0 : 1,
         deaths: number(params, "deaths", 9999),
+        earned: number(params, "earned", 9999),
         left_behind: number(params, "left", 99),
         platform: run.touch ? "mobile" : "pc",
     };
@@ -167,7 +168,7 @@ async function post_run(request, env, params) {
     return json({ id, key }, 201);
 }
 
-const SHOWN = "id, at, version, name, name2, score, score2, secs, codes, deaths, left_behind, platform, country, social, handle, video";
+const SHOWN = "id, at, version, name, name2, score, score2, secs, codes, deaths, earned, left_behind, platform, country, social, handle, video";
 
 async function may_change(request, env, id, admin_too) {
     const key = (request.headers.get("Authorization") ?? "").replace(/^Bearer /, "");
@@ -227,7 +228,7 @@ async function answer(request, env) {
             // gold, silver, bronze, then the score (the better of the two players)
             const { results } = await env.DB.prepare(
                 `SELECT ${SHOWN} FROM runs
-                 ORDER BY codes, (codes = 0 AND deaths = 0 AND left_behind = 0) DESC, MAX(score, COALESCE(score2, 0)) DESC, at LIMIT 500`,
+                 ORDER BY codes, (codes = 0 AND deaths <= earned AND left_behind = 0) DESC, MAX(score, COALESCE(score2, 0)) DESC, at LIMIT 500`,
             ).all();
             return json({ runs: results }, 200, { "Cache-Control": "public, max-age=30" });
         }
