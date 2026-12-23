@@ -36,7 +36,7 @@ The id is in the address of the run's page (`hall.html?run=<id>`). To update the
 a change, run `npx wrangler deploy` again; the runs stay.
 
 - **Medals:** gold is the whole game with no level code, no more ships lost than lives
-  earned, and no pilot left behind. The page adds a Legendary badge to gold without a single
+  earned (so 3 or more left at the end, or 6 for two players), and no pilot left behind. The page adds a Legendary badge to gold without a single
   ship lost. Silver is the whole game with no level code. Bronze is every level finished with
   the help of level codes. Within a medal, the highest score comes first.
 - **Bronze recordings:** the game keeps the highest scoring run of each level on the player's

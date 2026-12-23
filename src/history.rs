@@ -99,7 +99,7 @@ mod tests {
         let mut rec = replay::Recorder::default();
         let start = |level: usize, carry| replay::Start { level, map: levels[level].hash, two: false, hiscore: 0, carry, seed: 7 + level as u64 };
         rec.start(&start(0, None), true);
-        rec.start(&start(level, Some([5, 6])), false);
+        rec.start(&start(level, Some(crate::game::Carry { scores: [5, 6], lives: Some([2, 3]) })), false);
         Piece { points: [points, 0], two: false, deaths: 1, earned: 3, left: 2, secs: 61.25, file: rec.level_file() }
     }
 

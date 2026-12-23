@@ -53,8 +53,13 @@ pub fn draw(g: &Game, sp: &Sprites, t: f32, join_hint: bool) {
         draw_text_px(&format!("{:07}", p.score), x0, 10.0, 2.0, WHITE, Some(OL));
         // lives as tiny KX-2 icons
         let lx = x0 + 66.0;
-        for k in 0..p.lives.clamp(0, 6) {
+        let icons = if p.lives > 6 { 1 } else { p.lives.max(0) };
+        for k in 0..icons {
             sp.kx2[i].draw(0, 0, lx + 10.0 + k as f32 * 16.0, 13.0, 0.09, 0.0, false, WHITE);
+        }
+        if p.lives > 6 {
+            // too many for a row (lives carry over from level to level): one and a number
+            draw_text_px(&format!("X{}", p.lives), lx + 24.0, 8.0, 2.0, WHITE, None);
         }
         if p.out {
             draw_text_px("GAME OVER", lx, 9.0, 1.0, Color::new(1.0, 0.4, 0.4, 1.0), None);

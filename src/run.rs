@@ -43,8 +43,8 @@ impl Run {
         !self.code && !self.skipped
     }
 
-    /// No more ships lost than lives earned. (Every level starts again with 3 lives, so
-    /// this counts over the whole game: in the end you'd still have your first 3.)
+    /// No more ships lost than lives earned: lives go on from level to level, so at the end
+    /// there are 3 or more left (two players: 6 together).
     pub fn lives_kept(&self) -> bool {
         self.deaths <= self.earned
     }
@@ -86,7 +86,7 @@ impl Medal {
     /// What it takes, in two lines.
     pub fn how(self) -> [&'static str; 2] {
         match self {
-            Medal::Gold => ["THE WHOLE GAME IN 1 RUN, NO LEVEL CODES,", "EARN A LIFE FOR EVERY SHIP LOST, SAVE EVERY PILOT"],
+            Medal::Gold => ["THE WHOLE GAME IN 1 RUN, NO LEVEL CODES,", "3 OR MORE LIVES LEFT (2 PLAYERS: 6), SAVE EVERY PILOT"],
             Medal::Silver => ["THE WHOLE GAME IN 1 RUN, NO LEVEL CODES", ""],
             Medal::Bronze => ["EVERY LEVEL FINISHED, WITH LEVEL CODES", ""],
         }
@@ -219,7 +219,7 @@ pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
     // how it was flown: these three decide the medal
     let rows = [
         ("NO LEVEL CODES", run.full(), if run.code { "STARTED FROM A LEVEL CODE".into() } else if run.skipped { "SKIPPED AHEAD".into() } else { "FLOWN FROM LEVEL 1 TO THE END".to_string() }),
-        ("EVERY LIFE EARNED BACK", run.lives_kept(), if run.deaths == 0 { "NO SHIPS LOST".into() } else { format!("SHIPS LOST: {}   LIVES EARNED: {}", run.deaths, run.earned) }),
+        (if run.scores.len() > 1 { "6 OR MORE LIVES LEFT" } else { "3 OR MORE LIVES LEFT" }, run.lives_kept(), if run.deaths == 0 { "NO SHIPS LOST".into() } else { format!("SHIPS LOST: {}   LIVES EARNED: {}", run.deaths, run.earned) }),
         ("NO PILOT LEFT BEHIND", run.left == 0, match run.left { 0 => "EVERYONE IS HOME".into(), 1 => "1 PILOT LEFT BEHIND".into(), d => format!("{d} PILOTS LEFT BEHIND") }),
     ];
     for (i, (what, won, note)) in rows.iter().enumerate() {
@@ -244,7 +244,7 @@ pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
         let next = match m {
             Medal::Gold if run.legendary() => "THE BEST THERE IS",
             Medal::Gold => "FOR THE LEGENDARY BADGE: DON'T LOSE A SHIP",
-            Medal::Silver => "FOR GOLD: EARN A LIFE FOR EVERY SHIP LOST, SAVE EVERY PILOT",
+            Medal::Silver => "FOR GOLD: HAVE 3 LIVES LEFT (2 PLAYERS: 6), SAVE EVERY PILOT",
             Medal::Bronze => "FOR SILVER: START FROM LEVEL 1, WITHOUT A CODE",
         };
         draw_text_px_centered(next, x, 510.0, 1.0, WHITE, None);

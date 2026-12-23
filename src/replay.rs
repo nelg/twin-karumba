@@ -16,7 +16,7 @@
 //! its number, start values and frames. A frame is one byte of flags, and only what changed
 //! since the frame before (see `Recorder::frame`).
 
-use crate::game::{Game, Input, Phase};
+use crate::game::{Carry, Game, Input, Phase};
 use crate::level::Level;
 use macroquad::prelude::*;
 
@@ -54,7 +54,7 @@ pub struct Start {
     pub map: u32,     // the level's hash
     pub two: bool,
     pub hiscore: i32,
-    pub carry: Option<[i32; 2]>,
+    pub carry: Option<Carry>,
     pub seed: u64,
 }
 
@@ -137,6 +137,7 @@ fn put_i32(out: &mut Vec<u8>, v: i32) {
 
 // in the second byte of a level: 1 = two players, 2 = scores carried over, and
 const JOINED: u8 = 4; // from another run than the level before it (src/history.rs)
+const LIVES: u8 = 8; // the lives carried over: a byte per player, after the scores
 
 // flags of a frame
 const F_TICKS: u8 = 1;
@@ -168,14 +169,16 @@ impl Recorder {
             self.end();
         }
         self.level_at = self.bytes.len();
-        self.carry = s.carry.unwrap_or_default();
+        self.carry = s.carry.unwrap_or_default().scores;
         self.bytes.push(s.level as u8 + 1);
-        self.bytes.push(s.two as u8 | (s.carry.is_some() as u8) << 1);
+        let lives = s.carry.and_then(|c| c.lives);
+        self.bytes.push(s.two as u8 | (s.carry.is_some() as u8) << 1 | if lives.is_some() { LIVES } else { 0 });
         self.bytes.extend(s.map.to_le_bytes());
         put_i32(&mut self.bytes, s.hiscore);
-        for c in s.carry.iter().flatten() {
-            put_i32(&mut self.bytes, *c);
+        for c in s.carry.iter().flat_map(|c| c.scores) {
+            put_i32(&mut self.bytes, c);
         }
+        self.bytes.extend(lives.iter().flatten().map(|n| (*n).clamp(0, 255) as u8));
         self.bytes.extend(s.seed.to_le_bytes());
         self.last = Frame::default();
         self.left = 0.0;
@@ -352,7 +355,11 @@ impl Playback {
         let bits = self.byte()?;
         let map = self.i32()? as u32;
         let hiscore = self.i32()?;
-        let carry = if bits & 2 != 0 { Some([self.i32()?, self.i32()?]) } else { None };
+        let mut carry = if bits & 2 != 0 { Some(Carry { scores: [self.i32()?, self.i32()?], lives: None }) } else { None };
+        if bits & LIVES != 0 {
+            let v = self.take(2)?;
+            carry.get_or_insert_default().lives = Some([v[0] as i32, v[1] as i32]);
+        }
         let s = self.take(8)?;
         let mut seed = [0u8; 8];
         seed.copy_from_slice(&s);
@@ -447,7 +454,7 @@ mod tests {
         let _alone = ONE_GAME.lock();
         let cfg = crate::tuning::Cfg::from(&crate::tuning::Tuning::parse(&crate::assets::read_text("tuning.json")));
         let level = Level::parse(&crate::assets::read_text("levels/level5.txt"));
-        let start = Start { level: 0, map: level.hash, two: true, hiscore: 7, carry: Some([100, 200]), seed: 42 };
+        let start = Start { level: 0, map: level.hash, two: true, hiscore: 7, carry: Some(Carry { scores: [100, 200], lives: Some([5, 1]) }), seed: 42 };
         let mut rec = Recorder::default();
         rec.start(&start, true);
         let mut game = start.begin(&cfg, &level);
@@ -494,6 +501,26 @@ mod tests {
             assert!(game.code_t > 0.0, "level {} isn't finished", start.level + 1);
         }
         assert!(play.good > 400);
+    }
+
+    #[test]
+    fn lives_go_on_to_the_next_level() {
+        let _alone = ONE_GAME.lock();
+        let cfg = crate::tuning::Cfg::from(&crate::tuning::Tuning::parse(&crate::assets::read_text("tuning.json")));
+        let level = Level::parse(&crate::assets::read_text("levels/level2.txt"));
+        let begin = |carry| Start { level: 1, map: level.hash, two: true, hiscore: 0, carry, seed: 1 }.begin(&cfg, &level);
+        let game = begin(Some(Carry { scores: [9, 9], lives: Some([5, 0]) }));
+        assert_eq!((game.players[0].lives, game.players[0].alive, game.players[0].out), (5, true, false));
+        assert_eq!((game.players[1].lives, game.players[1].alive, game.players[1].out), (0, false, true));
+        let fresh = begin(None);
+        assert_eq!((fresh.players[0].lives, fresh.players[1].lives), (3, 3));
+        // player 1 is out and player 2 flies on
+        let mut alone = begin(Some(Carry { scores: [9, 9], lives: Some([0, 1]) }));
+        for _ in 0..900 {
+            apply(&mut alone, &level, &Frame { ticks: 120, ..Default::default() });
+        }
+        let p = &alone.players[0];
+        assert_eq!((p.lives, p.alive, p.out), (0, false, true));
     }
 
     #[test]

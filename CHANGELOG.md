@@ -11,8 +11,10 @@
   before you land the last canister.
 - Your laser points straight ahead again. A new ship has the laser and a full shield, as in
   level 4.
-- **Winner screen** with a medal. Gold: the whole game with no level code, no more ships
-  lost than lives earned, and no pilot left behind. Gold without losing a single ship
+- **Lives carry over** from level to level: spare ones are kept, lost ones aren't topped up. A
+  level code starts with 3.
+- **Winner screen** with a medal. Gold: the whole game with no level code, 3 or more lives
+  left (two players: 6), and no pilot left behind. Gold without losing a single ship
   also gets the Legendary badge. Silver: the whole game with no level code. Bronze: every level finished, with level codes.
 - **Online hall of fame** for everyone who makes it to the end. After the winner screen you
   can publish your run with your name, medal, score, time and platform. On the website you can

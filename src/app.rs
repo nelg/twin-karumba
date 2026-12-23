@@ -145,9 +145,9 @@ fn title_screen() -> Screen {
     Screen::Title { sel: 0, t: 0.0, code: String::new(), bad: 0.0, start_level: 1 }
 }
 
-/// Starts level `lvl` (0-based) and its recording. `carry`: scores from the level before
+/// Starts level `lvl` (0-based) and its recording. `carry`: scores and lives from the level before
 /// (None starts a new run).
-fn start_game(cfg: &tuning::Cfg, levels: &[Level], rec: &mut replay::Recorder, lvl: usize, two: bool, hiscore: i32, carry: Option<[i32; 2]>) -> Screen {
+fn start_game(cfg: &tuning::Cfg, levels: &[Level], rec: &mut replay::Recorder, lvl: usize, two: bool, hiscore: i32, carry: Option<game::Carry>) -> Screen {
     let lvl = lvl.min(levels.len() - 1);
     let start = replay::Start { level: lvl, map: levels[lvl].hash, two, hiscore, carry, seed: (macroquad::miniquad::date::now() * 1000.0) as u64 };
     rec.start(&start, carry.is_none());
@@ -1056,7 +1056,8 @@ async fn main() {
                                 history::keep(*lvl, &piece, &levels);
                             }
                             if *lvl + 1 < levels.len() {
-                                let carry = [game.players[0].score, game.players[1].score];
+                                let [a, b] = &game.players;
+                                let carry = game::Carry { scores: [a.score, b.score], lives: Some([a.lives, if b.joined { b.lives } else { cfg.lives }]) };
                                 music.level = *lvl + 2;
                                 next = Some(start_game(&cfg, &levels, &mut rec, *lvl + 1, game.players[1].joined, hiscore, Some(carry)));
                             } else {

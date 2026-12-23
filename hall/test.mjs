@@ -13,9 +13,9 @@ function recording(levels, { secs = 2, touch = false, joined = false, seed = Mat
     const out = [5, ...Buffer.from("0.5.0"), 1];
     for (const level of levels) {
         const carry = level > levels[0]; // the scores from the level before
-        const start = Buffer.alloc(carry ? 26 : 18);
+        const start = Buffer.alloc(carry ? 28 : 18);
         start[0] = level;
-        start[1] = (carry ? 2 : 0) | (joined ? 4 : 0);
+        start[1] = (carry ? 2 | 8 : 0) | (joined ? 4 : 0);
         start.writeUInt32LE(seed >>> 0, start.length - 8);
         out.push(...start);
         out.push(1 | 4, 120, touch ? 8 : 0, 0, 0); // 1/60 s frames; the buttons

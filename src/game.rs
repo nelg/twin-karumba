@@ -654,6 +654,14 @@ fn roof_over(level: &Level, t: &Thing) -> f32 {
     if !level.tall && level.block(t.x(), y) { y + TILE / 2.0 } else { level.ceil_at(t.x(), t.y()) }
 }
 
+/// What goes on from one level to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Carry {
+    pub scores: [i32; 2],
+    /// None in recordings from before lives went along: every level began with 3 then.
+    pub lives: Option<[i32; 2]>,
+}
+
 pub struct Game {
     pub cfg: Cfg,
     pub players: [Player; 2],
@@ -752,8 +760,8 @@ impl Base {
 }
 
 impl Game {
-    /// `level_no` 1 or 2. `carry`: scores brought over from the level before.
-    pub fn new(cfg: Cfg, level: &Level, two_players: bool, hiscore: i32, level_no: usize, carry: Option<[i32; 2]>) -> Game {
+    /// `level_no` 1 or 2. `carry`: scores and lives brought over from the level before.
+    pub fn new(cfg: Cfg, level: &Level, two_players: bool, hiscore: i32, level_no: usize, carry: Option<Carry>) -> Game {
         let sections = level.sections();
         level.gate_open.set(false);
         level.open_cols.borrow_mut().clear();
@@ -921,7 +929,7 @@ impl Game {
             g.message = None;
         }
         g.players[0].laser = crate::platform::option("TK_LASER").is_some(); // test: start with the laser
-        if let Some(sc) = carry {
+        if let Some(Carry { scores: sc, .. }) = carry {
             for i in 0..2 {
                 g.players[i].score = sc[i];
                 while g.players[i].next_life <= sc[i] {
@@ -930,7 +938,7 @@ impl Game {
             }
         }
         if level_no >= 2 && g.pads.len() >= 4 && g.checkpoint == 0 {
-            // level 2 starts on the airbase pads: full fuel, shield, 3 lives, green laser
+            // level 2 starts on the airbase pads: full fuel, shield, green laser
             g.phase = Phase::Takeoff(0.0);
             g.message = None;
             for i in 0..2 {
@@ -953,6 +961,16 @@ impl Game {
                 p.shield = 1.0;
                 p.laser = true;
                 p.laser_green = true;
+            }
+        }
+        if let Some(lives) = carry.and_then(|c| c.lives) {
+            for (p, n) in g.players.iter_mut().zip(lives) {
+                // nobody gets a new ship for finishing: out of lives means out
+                p.lives = n;
+                if p.joined && n <= 0 {
+                    p.out = true;
+                    p.alive = false;
+                }
             }
         }
         if level.briefing.is_some() && g.checkpoint == 0 {
@@ -3598,7 +3616,7 @@ impl Game {
         let pads = self.pads.clone();
         for i in 0..2 {
             let p = &mut self.players[i];
-            if !p.joined {
+            if !p.joined || p.out {
                 continue;
             }
             p.alive = true;
