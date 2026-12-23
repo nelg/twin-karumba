@@ -43,21 +43,24 @@
   }
   const names = (run) => (run.name2 ? `${run.name} + ${run.name2}` : run.name);
   const score = (run) => Math.max(run.score, run.score2 ?? 0).toLocaleString("en");
+  const lives = (run) => `${run.deaths} ${run.deaths == 1 ? "ship" : "ships"} lost, ${run.earned} ${run.earned == 1 ? "life" : "lives"} earned`;
   const feats = (run) => [
     [run.codes == 0, "no level codes", "used a level code"],
-    [run.deaths == 0, "no ships lost", `${run.deaths} ${run.deaths == 1 ? "ship" : "ships"} lost`],
+    [run.deaths <= run.earned, run.deaths == 0 ? "no ships lost" : lives(run), lives(run)],
     [run.left_behind == 0, "nobody left behind", `${run.left_behind} ${run.left_behind == 1 ? "pilot" : "pilots"} left behind`],
   ];
 
   const MEDALS = {
-    gold: "the whole game without a level code, no ships lost and no pilot left behind",
-    silver: "the whole game without a level code",
+    gold: "the whole game in one run without a level code, no more ships lost than lives earned and no pilot left behind",
+    silver: "the whole game in one run without a level code",
     bronze: "every level finished, over several runs",
   };
   function medal(run) {
     if (run.codes) return "bronze";
-    return run.deaths || run.left_behind ? "silver" : "gold";
+    return run.deaths > run.earned || run.left_behind ? "silver" : "gold";
   }
+  // gold, and not one ship lost
+  const legendary = (run) => (medal(run) == "gold" && run.deaths == 0 ? el("span", { className: "legendary", title: "Gold, and not one ship lost" }, "Legendary") : null);
   const medal_badge = (kind) => el("span", { className: `medal ${kind}` }, `${kind[0].toUpperCase()}${kind.slice(1)}`);
 
   function watch_link(run, text, cls) {
@@ -112,15 +115,17 @@
       const first = !place[kind];
       place[kind] = (place[kind] ?? 0) + 1;
       const who = el("td", {}, link(own_address(run.id), names(run), "pilot"));
+      const badge = legendary(run);
+      if (badge) who.append(badge);
       if (run.country) who.append(el("span", { className: "from" }, country_names.of(run.country)));
       const links = [social_link(run), video_link(run)].filter(Boolean);
       if (links.length) who.append(el("span", { className: "links" }, ...links));
       const row = el("tr", {},
         el("td", { className: "rank" }, String(place[kind])), who, el("td", { className: "num" }, score(run)),
-        el("td", { className: "num" }, String(run.deaths)), el("td", { className: "num" }, String(run.left_behind)),
+        el("td", { className: "num" }, String(run.deaths)), el("td", { className: "num" }, String(run.earned)), el("td", { className: "num" }, String(run.left_behind)),
         el("td", { className: "num" }, time(run.secs)), el("td", {}, run.platform == "mobile" ? "Mobile" : "PC"),
         el("td", {}, watch_link(run, "Watch")));
-      return first ? [el("tr", { className: "medal-row" }, el("th", { colSpan: 8, scope: "rowgroup" }, medal_badge(kind), MEDALS[kind])), row] : [row];
+      return first ? [el("tr", { className: "medal-row" }, el("th", { colSpan: 9, scope: "rowgroup" }, medal_badge(kind), MEDALS[kind])), row] : [row];
     }));
     $("list").hidden = shown.length == 0;
     say(shown.length ? "" : runs.length ? "Nobody on that platform yet." : "Nobody has made it to the end yet. The first place is free.");
@@ -140,7 +145,7 @@
   function show_run(run) {
     document.title = `${names(run)} in the Twin Karumba hall of fame`;
     const kind = medal(run);
-    $("run-name").replaceChildren(names(run), medal_badge(kind));
+    $("run-name").replaceChildren(...[names(run), medal_badge(kind), legendary(run)].filter(Boolean));
     $("run-facts").replaceChildren(...[
       ...feats(run).map(([yes, good, bad]) => el("li", { className: yes ? "won" : "" }, yes ? good : bad)),
     ]);
@@ -169,7 +174,7 @@
 
   function show_share(run, kind) {
     const here = new URL(own_address(run.id), location.href).href;
-    const text = `${names(run)} won a ${kind} medal in Twin Karumba with ${score(run)} points!`;
+    const text = `${names(run)} won a ${kind} medal${legendary(run) ? " and the Legendary badge" : ""} in Twin Karumba with ${score(run)} points!`;
     const [u, t, both] = [here, text, `${text} ${here}`].map(encodeURIComponent);
     const places = [
       ["X", `https://x.com/intent/post?text=${t}&url=${u}`],

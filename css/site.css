@@ -187,6 +187,12 @@ header.site .brand img { width: auto; height: 22px; }
   content: ""; width: 0.85em; height: 0.85em; border-radius: 50%; background: currentColor;
   box-shadow: inset 0 0 0 0.14em rgba(0, 0, 0, 0.3);
 }
+.legendary {
+  display: inline-block; margin-left: 0.6em; padding: 0 0.6em; border-radius: 999px; font-size: 0.85em; font-weight: 700;
+  color: #ecd6ff; background: #4a1f73; border: 1px solid #b06cff;
+}
+.card .legendary { margin-left: 0; }
+.run h3 .legendary { font-size: 0.5em; vertical-align: middle; }
 .medal.gold { color: #ffd24d; }
 .medal.silver { color: #d4dcff; }
 .medal.bronze { color: #e39a5f; }
