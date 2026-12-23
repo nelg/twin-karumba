@@ -61,6 +61,8 @@ pub struct Column {
 pub struct Level {
     #[allow(dead_code)] // the `name:` header line, not shown in game yet
     pub name: String,
+    /// Changes with any change to the level file: old recordings of it don't fit then.
+    pub hash: u32,
     pub scroll: f32, // tiles per second
     pub cols: Vec<Column>,
     pub marks: Vec<char>,
@@ -315,6 +317,7 @@ impl Level {
         let radio_back = if stages_back.is_empty() { None } else { find(&(n_marks + 1).to_string()) };
         let mut lvl = Level {
             name,
+            hash: crate::replay::hash(text.as_bytes()),
             scroll,
             cols,
             marks,

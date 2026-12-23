@@ -149,7 +149,7 @@ fn title_screen() -> Screen {
 /// (None starts a new run).
 fn start_game(cfg: &tuning::Cfg, levels: &[Level], rec: &mut replay::Recorder, lvl: usize, two: bool, hiscore: i32, carry: Option<[i32; 2]>) -> Screen {
     let lvl = lvl.min(levels.len() - 1);
-    let start = replay::Start { level: lvl, two, hiscore, carry, seed: (macroquad::miniquad::date::now() * 1000.0) as u64 };
+    let start = replay::Start { level: lvl, map: levels[lvl].hash, two, hiscore, carry, seed: (macroquad::miniquad::date::now() * 1000.0) as u64 };
     rec.start(&start, carry.is_none());
     Screen::Play { game: start.begin(cfg, &levels[lvl]), paused: false, lvl }
 }
@@ -163,10 +163,8 @@ struct Watch {
 
 /// Opens a recording: the playback and its first level.
 fn watch_file(file: &[u8], cfg: &tuning::Cfg, levels: &[Level]) -> Result<(Watch, Screen), String> {
+    replay::Playback::check(file, levels)?;
     let mut play = replay::Playback::open(file)?;
-    if play.version != env!("CARGO_PKG_VERSION") {
-        return Err(format!("RECORDED ON VERSION {}", play.version));
-    }
     let start = play.next_level(levels.len()).ok_or("THE RECORDING IS EMPTY")?;
     let screen = Screen::Play { game: start.begin(cfg, &levels[start.level]), paused: false, lvl: start.level };
     Ok((Watch { play, ahead: 0.0 }, screen))
@@ -864,7 +862,7 @@ async fn main() {
                         title_screen()
                     } else if hall.takes(run) {
                         while get_char_pressed().is_some() {} // forget keys typed while playing
-                        Screen::Publish(hall::Publish::new(run.clone(), rec.file(), levels.len(), auto_name(&tc).filter(|n| n != "PILOT")))
+                        Screen::Publish(hall::Publish::new(run.clone(), rec.file(), &levels, auto_name(&tc).filter(|n| n != "PILOT")))
                     } else {
                         after_game(&run.scores, &mut table, auto_name(&tc), String::new())
                     });
@@ -1054,7 +1052,7 @@ async fn main() {
                             if !run.skipped || hall.test {
                                 let two = game.players[1].joined;
                                 let piece = history::Piece { points: rec.points(game), two, deaths: game.deaths, left: game.pilots_left(), secs: game.time, file: rec.level_file() };
-                                history::keep(*lvl, &piece);
+                                history::keep(*lvl, &piece, &levels);
                             }
                             if *lvl + 1 < levels.len() {
                                 let carry = [game.players[0].score, game.players[1].score];

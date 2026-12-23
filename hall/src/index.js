@@ -3,16 +3,15 @@
 //   GET    /runs                 everyone in the hall, best first (JSON)
 //   GET    /runs/<id>            one of them
 //   GET    /runs/<id>/recording  the recording, for ?replay= on the play page
-//   POST   /runs?name=...        a finished run. The body is the recording (or empty, for
-//                                a run from a level code). Answers { id, key }: the key
-//                                lets its owner change the entry
+//   POST   /runs?name=...        a finished run. The body is the recording. Answers
+//                                { id, key }: the key lets its owner change the entry
 //   PATCH  /runs/<id>            its owner adds a country, social name or video (JSON)
 //   DELETE /runs/<id>            its owner takes it down; so can the admin key
 //
 // Medals: gold is the whole game with no level code, no ships lost and no pilot left
 // behind, silver the whole game with no level code, bronze everyone else who got to the
-// end. A bronze recording is the player's best run of each level, joined by the game. If
-// the player's device doesn't have them all, the entry has no recording.
+// end. A bronze recording is the player's best run of each level, joined by the game.
+// Nobody gets in without a recording of every level.
 //
 // What the server can see in the recording (levels, touch, two players, time) it takes
 // from there. Score, ships lost and pilots left behind are what the game says; the
@@ -107,15 +106,6 @@ function video_address(text) {
     return known && plain && url.pathname.length > 1 && url.href.length <= 300 ? url.href : null;
 }
 
-/// What the game says about a run that has no recording.
-function told(params) {
-    const version = params.get("version") ?? "";
-    if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(version)) {
-        throw new Refused(400, "bad version");
-    }
-    return { version, two: params.has("name2"), touch: params.get("platform") == "mobile", secs: number(params, "secs", 999_999) };
-}
-
 /// A few runs a day per address. Addresses aren't kept: only a hash that changes every day.
 async function count_sent(env, request) {
     const day = new Date().toISOString().slice(0, 10);
@@ -140,9 +130,8 @@ async function post_run(request, env, params) {
     if (file.length > MAX_FILE) {
         throw new Refused(413, "the recording is too big");
     }
-    const recorded = file.length > 0;
-    const run = recorded ? await read_recording(file) : told(params);
-    if (recorded && !(run.levels.length == LAST_LEVEL && run.levels.every((level, i) => level == i + 1))) {
+    const run = await read_recording(file);
+    if (run.levels.length != LAST_LEVEL || !run.levels.every((level, i) => level == i + 1)) {
         throw new Refused(400, "a recording has to be the whole game, from level 1 to the end");
     }
     const id = random(8);
@@ -151,14 +140,14 @@ async function post_run(request, env, params) {
         id,
         at: Math.floor(Date.now() / 1000),
         key_hash: await sha256(key),
-        file_hash: recorded ? await sha256(file) : `none ${id}`,
+        file_hash: await sha256(file),
         version: run.version,
         name: clean_name(params.get("name")) || "PILOT",
         name2: run.two ? clean_name(params.get("name2")) || "PLAYER 2" : null,
         score: number(params, "score", 99_999_999),
         score2: run.two ? number(params, "score2", 99_999_999) : null,
         secs: run.secs,
-        codes: recorded && run.one_go ? 0 : 1,
+        codes: run.one_go ? 0 : 1,
         deaths: number(params, "deaths", 9999),
         left_behind: number(params, "left", 99),
         platform: run.touch ? "mobile" : "pc",
@@ -167,7 +156,7 @@ async function post_run(request, env, params) {
     try {
         await env.DB.batch([
             env.DB.prepare(`INSERT INTO runs (${names.join(", ")}) VALUES (${names.map((_, i) => "?" + (i + 1)).join(", ")})`).bind(...Object.values(entry)),
-            ...(recorded ? [env.DB.prepare("INSERT INTO recordings (id, data) VALUES (?1, ?2)").bind(id, file.buffer)] : []),
+            env.DB.prepare("INSERT INTO recordings (id, data) VALUES (?1, ?2)").bind(id, file.buffer),
         ]);
     } catch (e) {
         if (String(e).includes("UNIQUE")) {
@@ -178,7 +167,7 @@ async function post_run(request, env, params) {
     return json({ id, key }, 201);
 }
 
-const SHOWN = "id, at, version, name, name2, score, score2, secs, codes, deaths, left_behind, platform, country, social, handle, video, EXISTS (SELECT 1 FROM recordings WHERE recordings.id = runs.id) AS recorded";
+const SHOWN = "id, at, version, name, name2, score, score2, secs, codes, deaths, left_behind, platform, country, social, handle, video";
 
 async function may_change(request, env, id, admin_too) {
     const key = (request.headers.get("Authorization") ?? "").replace(/^Bearer /, "");

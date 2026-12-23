@@ -8,16 +8,22 @@
 //!   `begin()` seeds at the start of each level (nothing drawn on screen may use it),
 //! - the maths has to be the same on every system (`det.rs`).
 //!
-//! A recording only plays back on the version of the game that made it, because any change
-//! to a level or to the tuning changes what happens. The version is in the file.
+//! A recording outlives updates of the game, as long as its levels stay the same (each has a
+//! hash of its level file) and so do the rules of the game (`RULES`). The test
+//! `old_recordings_still_play` fails when a change breaks old recordings.
 //!
-//! The file: "TKR1", then deflate-packed bytes: version, then for each level played its
-//! number, start values and frames. A frame is one byte of flags, and only what changed
+//! The file: "TKR1", then deflate-packed bytes: version, rules, then for each level played
+//! its number, start values and frames. A frame is one byte of flags, and only what changed
 //! since the frame before (see `Recorder::frame`).
 
 use crate::game::{Game, Input, Phase};
 use crate::level::Level;
 use macroquad::prelude::*;
+
+/// Add 1 when a change to the code or the tuning makes old recordings go wrong, and make
+/// `tests/all-levels.tkr` again (see the README). Players then lose the runs they kept for
+/// the hall of fame, so avoid it where you can.
+const RULES: u8 = 1;
 
 const MAGIC: &[u8; 4] = b"TKR1";
 /// Frame times are counted in these, so that 60, 120 and 144 Hz all come out whole.
@@ -45,6 +51,7 @@ pub struct Frame {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Start {
     pub level: usize, // 0 = level 1
+    pub map: u32,     // the level's hash
     pub two: bool,
     pub hiscore: i32,
     pub carry: Option<[i32; 2]>,
@@ -76,14 +83,20 @@ pub fn apply(game: &mut Game, level: &Level, f: &Frame) {
     game.update(level, f.inputs, f.ticks as f32 / TICKS);
 }
 
+// FNV-1a
+const HASH_START: u32 = 0x811c_9dc5;
+fn hash_on(h: u32, bytes: &[u8]) -> u32 {
+    bytes.iter().fold(h, |h, b| (h ^ *b as u32).wrapping_mul(0x0100_0193))
+}
+
+pub fn hash(bytes: &[u8]) -> u32 {
+    hash_on(HASH_START, bytes)
+}
+
 /// A number that changes if anything important in the game is different.
 pub fn checksum(g: &Game) -> u32 {
-    let mut h = 0x811c_9dc5u32; // FNV-1a
-    let mut add = |v: u32| {
-        for b in v.to_le_bytes() {
-            h = (h ^ b as u32).wrapping_mul(0x0100_0193);
-        }
-    };
+    let mut h = HASH_START;
+    let mut add = |v: u32| h = hash_on(h, &v.to_le_bytes());
     for p in &g.players {
         add(p.x.to_bits());
         add(p.y.to_bits());
@@ -150,10 +163,7 @@ impl Recorder {
     /// A level starts. `fresh`: a new run, else it goes on from the level before.
     pub fn start(&mut self, s: &Start, fresh: bool) {
         if fresh {
-            self.bytes.clear();
-            let v = env!("CARGO_PKG_VERSION").as_bytes();
-            self.bytes.push(v.len() as u8);
-            self.bytes.extend(v);
+            self.bytes = header();
         } else {
             self.end();
         }
@@ -161,6 +171,7 @@ impl Recorder {
         self.carry = s.carry.unwrap_or_default();
         self.bytes.push(s.level as u8 + 1);
         self.bytes.push(s.two as u8 | (s.carry.is_some() as u8) << 1);
+        self.bytes.extend(s.map.to_le_bytes());
         put_i32(&mut self.bytes, s.hiscore);
         for c in s.carry.iter().flatten() {
             put_i32(&mut self.bytes, *c);
@@ -238,8 +249,7 @@ impl Recorder {
 
     /// A recording of only the level being played.
     pub fn level_file(&self) -> Vec<u8> {
-        let head = 1 + self.bytes[0] as usize; // the version
-        self.pack([&self.bytes[..head], &self.bytes[self.level_at..]].concat())
+        self.pack([&header()[..], &self.bytes[self.level_at..]].concat())
     }
 
     fn pack(&self, mut raw: Vec<u8>) -> Vec<u8> {
@@ -255,6 +265,12 @@ impl Recorder {
     }
 }
 
+/// The version of the game that made it, and its rules.
+fn header() -> Vec<u8> {
+    let v = env!("CARGO_PKG_VERSION").as_bytes();
+    [&[v.len() as u8], v, &[RULES]].concat()
+}
+
 fn pack(raw: &[u8]) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     out.extend(miniz_oxide::deflate::compress_to_vec(raw, 8));
@@ -263,12 +279,9 @@ fn pack(raw: &[u8]) -> Vec<u8> {
 
 /// Makes one recording out of recordings of single levels, each marked as joined.
 pub fn join(files: &[&[u8]]) -> Option<Vec<u8>> {
-    let mut raw = Vec::new();
+    let mut raw = header();
     for file in files {
         let p = Playback::open(file).ok()?;
-        if raw.is_empty() {
-            raw.extend(&p.bytes[..p.at]);
-        }
         let mut level = p.bytes[p.at..].to_vec();
         *level.get_mut(1)? |= JOINED;
         raw.extend(level);
@@ -283,6 +296,7 @@ pub struct Playback {
     last: Frame,
     /// The version of the game that made it.
     pub version: String,
+    rules: u8,
     /// Checksums that matched, and that didn't (then the picture isn't the real run any more).
     pub good: u32,
     pub bad: u32,
@@ -293,11 +307,29 @@ impl Playback {
         let packed = file.strip_prefix(MAGIC).ok_or("NOT A TWIN KARUMBA RECORDING")?;
         // (the limit is hours of play: a made-up file can't fill the memory)
         let bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, 64 << 20).map_err(|_| "THE RECORDING IS DAMAGED")?;
-        let mut p = Playback { bytes, at: 0, last: Frame::default(), version: String::new(), good: 0, bad: 0 };
+        let mut p = Playback { bytes, at: 0, last: Frame::default(), version: String::new(), rules: 0, good: 0, bad: 0 };
         let n = p.byte().unwrap_or(0) as usize;
         let v = p.take(n).ok_or("THE RECORDING IS DAMAGED")?;
         p.version = String::from_utf8_lossy(&v).into_owned();
+        p.rules = p.byte().ok_or("THE RECORDING IS DAMAGED")?;
         Ok(p)
+    }
+
+    /// Does it play on this game? If so, the numbers (0-based) of the levels in it.
+    pub fn check(file: &[u8], levels: &[Level]) -> Result<Vec<usize>, String> {
+        let mut p = Playback::open(file)?;
+        if p.rules != RULES {
+            return Err(format!("RECORDED ON VERSION {}", p.version));
+        }
+        let mut found = Vec::new();
+        while let Some(s) = p.next_level(levels.len()) {
+            if s.map != levels[s.level].hash {
+                return Err(format!("LEVEL {} HAS CHANGED SINCE VERSION {}", s.level + 1, p.version));
+            }
+            found.push(s.level);
+            while p.read_frame().is_some() {}
+        }
+        if found.is_empty() { Err("THE RECORDING IS EMPTY".into()) } else { Ok(found) }
     }
 
     fn take(&mut self, n: usize) -> Option<Vec<u8>> {
@@ -318,6 +350,7 @@ impl Playback {
     pub fn next_level(&mut self, levels: usize) -> Option<Start> {
         let level = self.byte()? as usize;
         let bits = self.byte()?;
+        let map = self.i32()? as u32;
         let hiscore = self.i32()?;
         let carry = if bits & 2 != 0 { Some([self.i32()?, self.i32()?]) } else { None };
         let s = self.take(8)?;
@@ -327,22 +360,27 @@ impl Playback {
         if level == 0 || level > levels {
             return None;
         }
-        Some(Start { level: level - 1, two: bits & 1 != 0, hiscore, carry, seed: u64::from_le_bytes(seed) })
+        Some(Start { level: level - 1, map, two: bits & 1 != 0, hiscore, carry, seed: u64::from_le_bytes(seed) })
     }
 
     /// The next frame of this level, or None at its end. Compares the checksums on the way.
     pub fn frame(&mut self, game: &Game) -> Option<Frame> {
+        let (check, f) = self.read_frame()?;
+        match check {
+            Some(c) if c == checksum(game) => self.good += 1,
+            Some(_) => self.bad += 1,
+            None => {}
+        }
+        Some(f)
+    }
+
+    /// The next frame, and the checksum of the game before it if there is one.
+    fn read_frame(&mut self) -> Option<(Option<u32>, Frame)> {
         let flags = self.byte()?;
         if flags & F_END != 0 {
             return None;
         }
-        if flags & F_CHECK != 0 {
-            if self.i32()? as u32 == checksum(game) {
-                self.good += 1;
-            } else {
-                self.bad += 1;
-            }
-        }
+        let check = if flags & F_CHECK != 0 { Some(self.i32()? as u32) } else { None };
         let mut f = Frame { acts: 0, ..self.last };
         if flags & F_TICKS != 0 {
             f.ticks = self.byte()?;
@@ -377,7 +415,7 @@ impl Playback {
             }
         }
         self.last = f;
-        Some(f)
+        Some((check, f))
     }
 }
 
@@ -396,14 +434,6 @@ impl Frame {
 /// Tests run at the same time but the game's random generator is shared by all of them,
 /// so any test that flies a game holds this while it does.
 #[cfg(test)]
-impl Playback {
-    /// Over a level that was never played, to the next one.
-    pub fn skip_level(&mut self) -> Option<()> {
-        (self.byte()? == F_END).then_some(())
-    }
-}
-
-#[cfg(test)]
 pub static ONE_GAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
@@ -417,7 +447,7 @@ mod tests {
         let _alone = ONE_GAME.lock();
         let cfg = crate::tuning::Cfg::from(&crate::tuning::Tuning::parse(&crate::assets::read_text("tuning.json")));
         let level = Level::parse(&crate::assets::read_text("levels/level5.txt"));
-        let start = Start { level: 0, two: true, hiscore: 7, carry: Some([100, 200]), seed: 42 };
+        let start = Start { level: 0, map: level.hash, two: true, hiscore: 7, carry: Some([100, 200]), seed: 42 };
         let mut rec = Recorder::default();
         rec.start(&start, true);
         let mut game = start.begin(&cfg, &level);
@@ -440,6 +470,30 @@ mod tests {
         assert_eq!((play.good, play.bad), (19, 0));
         assert_eq!(checksum(&again), end);
         assert_eq!(play.next_level(1), None);
+    }
+
+    /// The autopilot's flight through every level, recorded earlier (with TK_GOD and
+    /// TK_BANK_DOWN). If this fails, old recordings don't play right any more: see `RULES`.
+    #[test]
+    fn old_recordings_still_play() {
+        let _alone = ONE_GAME.lock();
+        let file = include_bytes!("../tests/all-levels.tkr");
+        let cfg = crate::tuning::Cfg::from(&crate::tuning::Tuning::parse(&crate::assets::read_text("tuning.json")));
+        let levels: Vec<Level> = (1..=5).map(|n| Level::parse(&crate::assets::read_text(&format!("levels/level{n}.txt")))).collect();
+        assert_eq!(Playback::check(file, &levels), Ok(vec![0, 1, 2, 3, 4]));
+        let mut play = Playback::open(file).unwrap();
+        while let Some(start) = play.next_level(levels.len()) {
+            let level = &levels[start.level];
+            let mut game = start.begin(&cfg, level);
+            game.god = true;
+            game.debug_bank = true;
+            while let Some(f) = play.frame(&game) {
+                apply(&mut game, level, &f);
+            }
+            assert_eq!(play.bad, 0, "level {}", start.level + 1);
+            assert!(game.code_t > 0.0, "level {} isn't finished", start.level + 1);
+        }
+        assert!(play.good > 400);
     }
 
     #[test]

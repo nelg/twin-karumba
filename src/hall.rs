@@ -4,7 +4,7 @@
 //! game asks now and then if there's an answer yet.
 
 use crate::hud::{GALLIUM, player_color};
-use crate::level::{SCREEN_H, SCREEN_W};
+use crate::level::{Level, SCREEN_H, SCREEN_W};
 use crate::pixel::draw_text_px_centered;
 use crate::run::{Medal, Run};
 use crate::touch::Pad;
@@ -84,6 +84,16 @@ fn read_answer(status: u16, text: &str) -> Result<Placed, String> {
     }
 }
 
+/// "LEVEL 2", "LEVELS 1, 2 AND 4"
+fn level_list(levels: &[usize]) -> String {
+    let n: Vec<String> = levels.iter().map(|l| (l + 1).to_string()).collect();
+    match &n[..] {
+        [one] => format!("LEVEL {one}"),
+        [first @ .., last] => format!("LEVELS {} AND {last}", first.join(", ")),
+        [] => String::new(),
+    }
+}
+
 /// Text as part of a web address.
 pub fn escape(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
@@ -111,6 +121,8 @@ impl Hall {
 }
 
 enum Step {
+    /// these levels (0-based) have no finished run yet, so there's no whole game to publish
+    Missing(Vec<usize>),
     /// typing this player's name
     Name(usize),
     Sending(Upload),
@@ -147,20 +159,24 @@ pub fn pads() -> [Pad; 2] {
 
 impl Publish {
     /// `file`: the recording. A run from a level code is only part of the game: then the
-    /// best run of each level goes in, if they are all on this device. If not, it goes in
-    /// without a recording.
-    pub fn new(run: Run, mut file: Vec<u8>, levels: usize, name: Option<String>) -> Publish {
+    /// best run of each level goes in. They all have to be on this device.
+    pub fn new(run: Run, mut file: Vec<u8>, levels: &[Level], name: Option<String>) -> Publish {
         let mut entry = run.clone();
         let mut joined = false;
+        let mut step = Step::Name(0);
         if !run.full() {
-            file.clear();
-            if let Some((r, f)) = crate::history::whole_game(levels).and_then(|p| crate::history::join(&p, run.touch)) {
-                (entry, file, joined) = (r, f, true);
+            match crate::history::whole_game(levels) {
+                Ok(pieces) => {
+                    if let Some((r, f)) = crate::history::join(&pieces, run.touch) {
+                        (entry, file, joined) = (r, f, true);
+                    }
+                }
+                Err(missing) => step = Step::Missing(missing),
             }
         }
         let mut names = vec![String::new(); run.scores.len().max(1)];
         names[0] = name.unwrap_or_default();
-        Publish { run, entry, joined, file, names, step: Step::Name(0), t: 0.0 }
+        Publish { run, entry, joined, file, names, step, t: 0.0 }
     }
 
     pub fn typing(&self) -> bool {
@@ -173,6 +189,7 @@ impl Publish {
         let ready = self.t > 0.3;
         let (yes, no) = (press.yes && ready, press.no && ready);
         match &mut self.step {
+            Step::Missing(_) => return yes || no,
             Step::Name(k) => {
                 let name = &mut self.names[*k];
                 for c in press.typed.iter().map(|c| c.to_ascii_uppercase()) {
@@ -238,9 +255,6 @@ impl Publish {
         if let Some(name) = self.names.get(1) {
             a += &format!("&name2={}", escape(name));
         }
-        if self.file.is_empty() {
-            a += &format!("&version={}&secs={}&platform={}", env!("CARGO_PKG_VERSION"), self.run.secs.round() as u32, self.run.platform().to_lowercase());
-        }
         self.step = Step::Sending(Upload::start(a, self.file.clone()));
     }
 
@@ -256,6 +270,13 @@ impl Publish {
             medal.draw(cx + side * 190.0, 106.0, 17.0);
         }
         let (yes, no) = match &self.step {
+            Step::Missing(levels) => {
+                draw_text_px_centered("ALMOST THERE", cx, 170.0, 4.0, WHITE, sh);
+                draw_text_px_centered(&format!("TO GET IN, ALSO FINISH {}", level_list(levels)), cx, 224.0, 2.0, medal.color(), sh);
+                draw_text_px_centered("THE HALL NEEDS A FINISHED RUN OF EVERY LEVEL ON THIS DEVICE.", cx, 262.0, 1.0, soft, None);
+                draw_text_px_centered("YOUR BEST RUN OF EACH LEVEL IS KEPT. THEN FINISH THE LAST LEVEL AGAIN TO PUBLISH.", cx, 276.0, 1.0, soft, None);
+                ("OK", "")
+            }
             Step::Name(k) => {
                 let col = player_color(*k);
                 let who = if self.names.len() > 1 { format!("PLAYER {}, TYPE YOUR NAME", k + 1) } else { "TYPE YOUR NAME TO JOIN EVERYONE WHO MADE IT TO THE END".into() };
@@ -273,8 +294,6 @@ impl Publish {
                     let best = format!("YOUR BEST RUN OF EACH LEVEL GOES IN: {points} POINTS");
                     draw_text_px_centered(&best, cx, 152.0, 1.0, medal.color(), None);
                     ["YOUR NAME, RESULTS AND THE RECORDINGS OF THOSE LEVELS WILL BE PUBLIC ON THE WEBSITE.", "THE RECORDING IS WHAT YOU PRESSED, NOT YOUR SCREEN OR SOUND."]
-                } else if self.file.is_empty() {
-                    ["YOUR NAME AND RESULTS WILL BE PUBLIC ON THE WEBSITE.", "NO RECORDING GOES IN: THIS DEVICE DOESN'T HAVE A FINISHED RUN OF EVERY LEVEL."]
                 } else {
                     ["YOUR NAME, RESULTS AND THE RECORDING OF THIS RUN WILL BE PUBLIC ON THE WEBSITE.", "THE RECORDING IS WHAT YOU PRESSED, NOT YOUR SCREEN OR SOUND."]
                 };
@@ -300,12 +319,13 @@ impl Publish {
             }
         };
         if touch {
-            for (mut pad, (label, c)) in pads().into_iter().zip([(yes, GALLIUM[0]), (no, soft)]) {
+            for (mut pad, (label, c)) in pads().into_iter().zip([(yes, GALLIUM[0]), (no, soft)]).filter(|(_, (label, _))| !label.is_empty()) {
                 pad.label = label.into();
                 pad.draw(c);
             }
         } else {
-            draw_text_px_centered(&format!("ENTER: {yes}      ESC: {no}"), cx, 330.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), sh);
+            let keys = if no.is_empty() { format!("ENTER: {yes}") } else { format!("ENTER: {yes}      ESC: {no}") };
+            draw_text_px_centered(&keys, cx, 330.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), sh);
         }
     }
 }
@@ -319,6 +339,8 @@ mod tests {
         assert_eq!(read_answer(201, r#"{"id":"a","key":"b"}"#), Ok(Placed { id: "a".into(), key: "b".into() }));
         assert_eq!(read_answer(409, r#"{"error":"in already"}"#), Err("IN ALREADY".into()));
         assert_eq!(read_answer(502, "<html>"), Err("THE HALL ANSWERED 502".into()));
+        assert_eq!(level_list(&[1]), "LEVEL 2");
+        assert_eq!(level_list(&[0, 1, 3]), "LEVELS 1, 2 AND 4");
         assert_eq!(escape("A B&C"), "A%20B%26C");
     }
 }

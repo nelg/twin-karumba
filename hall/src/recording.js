@@ -53,6 +53,7 @@ export async function read_recording(file) {
     if (!/^\d+\.\d+\.\d+$/.test(version)) {
         throw new BadRecording("the recording has no version");
     }
+    need(1); // the rules it was played by
     const run = { version, levels: [], one_go: true, two: false, touch: false, secs: 0 };
     let ticks_all = 0;
     while (at < raw.length) {
@@ -61,7 +62,7 @@ export async function read_recording(file) {
         run.two ||= (bits & 1) != 0;
         // 4: joined from another run. In one go, every level after the first has scores (2)
         run.one_go &&= !(bits & 4) && (run.levels.length == 1 || (bits & 2) != 0);
-        need(4 + (bits & 2 ? 8 : 0) + 8); // high score, scores carried over, random seed
+        need(8 + (bits & 2 ? 8 : 0) + 8); // hash of the map, high score, scores carried over, random seed
         let ticks = 0;
         for (; ;) {
             const flags = raw[need(1)];

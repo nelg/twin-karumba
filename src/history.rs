@@ -7,6 +7,7 @@
 //! One save file per level, `level3.run`: a line of numbers, then the recording as base64
 //! (in the browser a save file has to be text).
 
+use crate::level::Level;
 use crate::replay;
 use crate::run::Run;
 use base64::Engine;
@@ -35,17 +36,21 @@ impl Piece {
         format!("{a} {b} {} {} {} {}\n{}\n", self.two as u8, self.deaths, self.left, self.secs, STANDARD.encode(&self.file))
     }
 
-    /// None if it's damaged, or from another version of the game (it can't be played any more).
+    /// None if it's damaged. `fits` says if it still plays on this version of the game.
     fn parse(text: &str) -> Option<Piece> {
         let mut lines = text.lines();
         let n: Vec<f32> = lines.next()?.split(' ').map_while(|x| x.parse().ok()).collect();
         // (whole numbers this small are exact in an f32)
         let [a, b, two, deaths, left, secs] = n[..] else { return None };
         let file = STANDARD.decode(lines.next()?).ok()?;
-        let version = replay::Playback::open(&file).ok()?.version;
-        let p = Piece { points: [a as i32, b as i32], two: two != 0.0, deaths: deaths as u32, left: left as u32, secs, file };
-        (version == env!("CARGO_PKG_VERSION")).then_some(p)
+        Some(Piece { points: [a as i32, b as i32], two: two != 0.0, deaths: deaths as u32, left: left as u32, secs, file })
     }
+}
+
+/// The kept run of a level (0-based), if there is one that still plays.
+fn load(level: usize, levels: &[Level]) -> Option<Piece> {
+    let piece = Piece::parse(&crate::platform::read_save(&name(level))?)?;
+    (replay::Playback::check(&piece.file, levels) == Ok(vec![level])).then_some(piece)
 }
 
 fn name(level: usize) -> String {
@@ -53,16 +58,17 @@ fn name(level: usize) -> String {
 }
 
 /// Keeps a finished level (0-based), if it's the best so far.
-pub fn keep(level: usize, piece: &Piece) {
-    let old = crate::platform::read_save(&name(level)).and_then(|t| Piece::parse(&t));
-    if old.is_none_or(|old| piece.total() > old.total()) {
+pub fn keep(level: usize, piece: &Piece, levels: &[Level]) {
+    if load(level, levels).is_none_or(|old| piece.total() > old.total()) {
         crate::platform::write_save(&name(level), &piece.text());
     }
 }
 
-/// The best run of every level, or None if one is missing.
-pub fn whole_game(levels: usize) -> Option<Vec<Piece>> {
-    (0..levels).map(|l| Piece::parse(&crate::platform::read_save(&name(l))?)).collect()
+/// The best run of every level, or the (0-based) levels that have none.
+pub fn whole_game(levels: &[Level]) -> Result<Vec<Piece>, Vec<usize>> {
+    let all: Vec<Option<Piece>> = (0..levels.len()).map(|l| load(l, levels)).collect();
+    let missing: Vec<usize> = (0..all.len()).filter(|&l| all[l].is_none()).collect();
+    if missing.is_empty() { Ok(all.into_iter().flatten().collect()) } else { Err(missing) }
 }
 
 /// All the levels as one run, and its recording.
@@ -87,27 +93,25 @@ pub fn join(pieces: &[Piece], touch: bool) -> Option<(Run, Vec<u8>)> {
 mod tests {
     use super::*;
 
-    fn piece(level: usize, points: i32) -> Piece {
+    fn piece(level: usize, points: i32, levels: &[Level]) -> Piece {
         let mut rec = replay::Recorder::default();
-        rec.start(&replay::Start { level: 0, two: false, hiscore: 0, carry: None, seed: 1 }, true);
-        rec.start(&replay::Start { level, two: false, hiscore: 0, carry: Some([5, 6]), seed: 7 + level as u64 }, false);
+        let start = |level: usize, carry| replay::Start { level, map: levels[level].hash, two: false, hiscore: 0, carry, seed: 7 + level as u64 };
+        rec.start(&start(0, None), true);
+        rec.start(&start(level, Some([5, 6])), false);
         Piece { points: [points, 0], two: false, deaths: 1, left: 2, secs: 61.25, file: rec.level_file() }
     }
 
     #[test]
     fn levels_join_into_a_whole_game() {
-        let p = piece(3, 4500);
+        let mut levels: Vec<Level> = [1, 2].map(|n| Level::parse(&crate::assets::read_text(&format!("levels/level{n}.txt")))).into();
+        let p = piece(1, 4500, &levels);
         assert_eq!(Piece::parse(&p.text()), Some(p));
         assert_eq!(Piece::parse("12 what"), None);
 
-        let (run, file) = join(&[piece(0, 100), piece(1, 50)], true).unwrap();
+        let (run, file) = join(&[piece(0, 100, &levels), piece(1, 50, &levels)], true).unwrap();
         assert_eq!((run.scores, run.deaths, run.left, run.secs), (vec![(0, 150)], 2, 4, 122.5));
-        let mut play = replay::Playback::open(&file).unwrap();
-        for level in 0..2 {
-            let start = play.next_level(5).unwrap();
-            assert_eq!((start.level, start.carry, start.seed), (level, Some([5, 6]), 7 + level as u64));
-            assert_eq!(play.skip_level(), Some(()));
-        }
-        assert!(play.next_level(5).is_none());
+        assert_eq!(replay::Playback::check(&file, &levels), Ok(vec![0, 1]));
+        levels[1].hash += 1;
+        assert!(replay::Playback::check(&file, &levels).unwrap_err().starts_with("LEVEL 2 HAS CHANGED"));
     }
 }

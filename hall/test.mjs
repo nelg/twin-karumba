@@ -10,10 +10,10 @@ const HALL = process.argv[2] ?? "http://localhost:8787";
 
 /// A made-up recording that has the right shape: `levels` of `secs` seconds each.
 function recording(levels, { secs = 2, touch = false, joined = false, seed = Math.random() * 2 ** 31 } = {}) {
-    const out = [5, ...Buffer.from("0.5.0")];
+    const out = [5, ...Buffer.from("0.5.0"), 1];
     for (const level of levels) {
         const carry = level > levels[0]; // the scores from the level before
-        const start = Buffer.alloc(carry ? 22 : 14);
+        const start = Buffer.alloc(carry ? 26 : 18);
         start[0] = level;
         start[1] = (carry ? 2 : 0) | (joined ? 4 : 0);
         start.writeUInt32LE(seed >>> 0, start.length - 8);
@@ -55,18 +55,10 @@ assert.equal((await post(recording(all), "name=x&score=-5&deaths=0&left=0")).sta
 assert.equal((await post(recording([4, 5]))).status, 400, "part of the game");
 assert.equal((await post(undefined)).status, 400, "nothing about the run");
 
-// from a level code: no recording, and the game says the rest
-const code = await post(undefined, "name=code&score=99999&deaths=0&left=0&version=0.5.0&secs=700&platform=mobile");
+// the best run of each level, joined: bronze
+const code = await post(recording(all, { joined: true }), "name=code&score=99999&deaths=0&left=0");
 assert.equal(code.status, 201);
-const part = (await call("GET", `/runs/${code.json.id}`)).json;
-assert.deepEqual([part.codes, part.secs, part.platform, part.version, part.name2], [1, 700, "mobile", "0.5.0", null]);
-assert.equal((await fetch(`${HALL}/runs/${code.json.id}/recording`)).status, 404);
-assert.equal(part.recorded, 0);
-// the best run of each level, joined: still bronze, but with a recording
-const joined = await post(recording(all, { joined: true }), "name=joined&score=5&deaths=0&left=0");
-const best = (await call("GET", `/runs/${joined.json.id}`)).json;
-assert.deepEqual([best.codes, best.recorded, run.recorded], [1, 1, 1]);
-assert.equal((await call("DELETE", `/runs/${joined.json.id}`, undefined, joined.json.key)).status, 200);
+assert.equal((await call("GET", `/runs/${code.json.id}`)).json.codes, 1);
 const gold = await post(recording(all), "name=gold&score=10&deaths=0&left=0");
 
 // its owner fills in the rest; nobody else can

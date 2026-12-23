@@ -50,6 +50,10 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libx11-dev libxi-dev libgl1-mesa-dev
 
+      # among others: a recording made earlier, on Linux, plays the same on every system
+      - name: Test
+        run: cargo test
+
       - name: Build (Windows, Linux)
         if: runner.os != 'macOS'
         run: cargo build --release --features embed
