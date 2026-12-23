@@ -17,8 +17,9 @@ The first deploy may ask you to pick a name for your `workers.dev` address. It e
 service's address, such as `https://twin-karumba-hall.<your name>.workers.dev`. Then:
 
 1. Open `<address>/runs`. It should say `{"runs":[]}`.
-2. Put the address in `assets/tuning.json` (`hall.url`) and at the top of the website's
-   `js/hall.js` (`LIVE`). While they're empty, the game doesn't offer the hall.
+2. The game and the website already point at the hall of nelg/twin-karumba. For another one, put its
+   address in `assets/tuning.json` (`hall.url`) and at the top of the website's
+   `js/hall.js` (`LIVE`).
 
 If the deploy says the database is missing, run `npx wrangler d1 create twin-karumba-hall`, add
 the `database_id` it prints to the `DB` entry in `wrangler.jsonc`, and deploy again.
