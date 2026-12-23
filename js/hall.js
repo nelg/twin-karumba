@@ -4,8 +4,8 @@
 // The service behind it is in the game's repository, in hall/.
 "use strict";
 (() => {
-  // the address of the service, empty until it's online
-  const LIVE = "";
+  // the address of the service
+  const LIVE = "https://twin-karumba-hall.glen-ogilvie3276.workers.dev";
   const params = new URLSearchParams(location.search);
   const local = params.get("hall") || "";
   const HALL = /^http:\/\/localhost:\d+$/.test(local) ? local : LIVE;
