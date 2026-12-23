@@ -182,10 +182,17 @@ header.site .brand img { width: auto; height: 22px; }
 .hero h1 .badge { font-size: 0.32em; color: #ffd0f0; }
 
 /* hall of fame */
-.stars { white-space: nowrap; font-size: 1.25em; line-height: 1; letter-spacing: 0.08em; }
-.stars span { color: var(--border); }
-.stars .won { color: #d4dcff; }
-.stars .won.gold { color: #ffd24d; }
+.medal { display: inline-flex; align-items: center; gap: 0.35em; font-weight: 700; white-space: nowrap; }
+.medal::before {
+  content: ""; width: 0.85em; height: 0.85em; border-radius: 50%; background: currentColor;
+  box-shadow: inset 0 0 0 0.14em rgba(0, 0, 0, 0.3);
+}
+.medal.gold { color: #ffd24d; }
+.medal.silver { color: #d4dcff; }
+.medal.bronze { color: #e39a5f; }
+.hall .medal-row th { position: static; background: var(--bg); color: var(--muted); font-weight: 400; padding-top: 1.1em; }
+.hall .medal-row .medal { font-size: 1.15em; margin-right: 0.8em; }
+.run h3 .medal { font-size: 0.6em; margin-left: 0.8em; vertical-align: middle; }
 .hall td { vertical-align: middle; }
 .hall .rank { color: var(--muted); }
 .hall .num { font-variant-numeric: tabular-nums; }
@@ -197,10 +204,9 @@ header.site .brand img { width: auto; height: 22px; }
 .run h3 { margin: 0; font-size: 1.9em; color: var(--accent); }
 .facts { list-style: none; margin: 0.6em 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3em 1.5em; }
 .facts li { color: var(--muted); }
-.facts li::before { content: "★ "; color: var(--border); }
+.facts li::before { content: "✕ "; }
 .facts li.won { color: var(--text); }
-.facts li.won::before { color: #d4dcff; }
-.facts li.won:first-child::before { color: #ffd24d; }
+.facts li.won::before { content: "✓ "; color: var(--accent-2); }
 .mine { border-top: 1px solid var(--border); margin-top: 1.5em; padding-top: 0.5em; max-width: 32em; }
 .mine h4 { font-size: 1.2em; margin: 0.6em 0 0; }
 .mine label { display: block; margin: 0.8em 0; }

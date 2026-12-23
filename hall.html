@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Twin Karumba hall of fame</title>
 <meta name="description" content="Everyone who has flown Twin Karumba all the way to the end, with recordings of their runs to watch.">
+<meta property="og:title" content="Twin Karumba hall of fame">
+<meta property="og:description" content="Everyone who has flown Twin Karumba all the way to the end, with recordings of their runs to watch.">
+<meta property="og:image" content="https://nelg.github.io/twin-karumba/images/meadows.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" href="images/icon.png">
 <link rel="stylesheet" href="css/site.css?v=3">
 <script src="js/hall.js?v=1" defer></script>
@@ -37,6 +41,7 @@
       <p id="run-line"></p>
       <p id="run-links" class="links" hidden></p>
       <div id="run-buttons" class="buttons"></div>
+      <p id="run-share" class="links"></p>
 
       <form id="mine" class="mine" hidden>
         <h4>This is your run</h4>
@@ -44,7 +49,7 @@
         <label>Country <select name="country"></select></label>
         <label>Social profile <select name="social"></select></label>
         <label id="handle-label">Your name there <input name="handle" maxlength="41" autocomplete="off" spellcheck="false"></label>
-        <label>YouTube video of the run <input name="video" maxlength="200" autocomplete="off" placeholder="https://youtu.be/…"></label>
+        <label>Your video <input name="video" maxlength="300" autocomplete="off" inputmode="url" placeholder="A link on YouTube, TikTok, Instagram, X…"></label>
         <p id="mine-message" aria-live="polite"></p>
         <div class="buttons">
           <button name="save" class="btn">Save</button>
@@ -59,7 +64,7 @@
     </select></label></p>
     <div id="list" class="table-wrap" hidden>
       <table class="hall">
-        <thead><tr><th>#</th><th>Pilot</th><th>Stars</th><th>Score</th><th>Time</th><th>On</th><th>Recording</th></tr></thead>
+        <thead><tr><th>#</th><th>Pilot</th><th>Score</th><th>Ships lost</th><th>Left behind</th><th>Time</th><th>On</th><th>Recording</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
@@ -74,14 +79,18 @@
         You need version 0.5.0 or later.</p>
       </div>
       <div class="card">
-        <h3>Three stars</h3>
-        <p>The gold star is for the whole game without a level code. The other two are for
-        losing no ships and for leaving no pilots behind. Stars rank first, then the score.</p>
+        <h3>Win a medal</h3>
+        <p><strong>Gold:</strong> the whole game in one go without a level code, no ships lost
+        and no pilot left behind.<br><strong>Silver:</strong> the whole game without a level
+        code.<br><strong>Bronze:</strong> you got to the end. The highest score comes first
+        for each medal.</p>
       </div>
       <div class="card">
-        <h3>Watch any run</h3>
+        <h3>Watch the best</h3>
         <p>A recording holds the controls the pilot pressed, and the game flies them again
-        in your browser. Hold right to speed it up.</p>
+        in your browser. For bronze, it's the pilot's best run of each level. Hold right to
+        speed it up. Any pilot can
+        add a link to their own video.</p>
       </div>
     </div>
   </section>

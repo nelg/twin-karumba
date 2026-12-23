@@ -49,20 +49,21 @@
     [run.left_behind == 0, "nobody left behind", `${run.left_behind} ${run.left_behind == 1 ? "pilot" : "pilots"} left behind`],
   ];
 
-  function stars(run) {
-    const all = feats(run);
-    const label = all.map(([yes, good, bad]) => (yes ? good : bad)).join(", ");
-    const box = el("span", { className: "stars", title: label });
-    box.setAttribute("role", "img");
-    box.setAttribute("aria-label", `${all.filter((f) => f[0]).length} of 3 stars: ${label}`);
-    // the first star is the gold one: the whole game without a level code
-    all.forEach(([yes], i) => box.append(el("span", { className: yes ? (i == 0 ? "won gold" : "won") : "" }, "★")));
-    return box;
+  const MEDALS = {
+    gold: "the whole game without a level code, no ships lost and no pilot left behind",
+    silver: "the whole game without a level code",
+    bronze: "made it to the end with a level code",
+  };
+  function medal(run) {
+    if (run.codes) return "bronze";
+    return run.deaths || run.left_behind ? "silver" : "gold";
   }
+  const medal_badge = (kind) => el("span", { className: `medal ${kind}` }, `${kind[0].toUpperCase()}${kind.slice(1)}`);
 
   function watch_link(run, text, cls) {
-    // a recording only plays on the version of the game that made it
-    if (!/^\d+\.\d+\.\d+$/.test(run.version)) return null;
+    // a recording only plays on the version of the game that made it, and not
+    // every bronze run has one
+    if (!run.recorded || !/^\d+\.\d+\.\d+$/.test(run.version)) return null;
     const replay = `${HALL}/runs/${run.id}/recording`;
     return link(`play/v${run.version}/?replay=${encodeURIComponent(replay)}`, text, cls);
   }
@@ -70,7 +71,23 @@
     const site = SOCIAL[run.social];
     return site && run.handle ? link(site[1] + encodeURIComponent(run.handle), `${run.handle} on ${site[0]}`) : null;
   }
-  const video_link = (run) => (run.video ? link(`https://www.youtube.com/watch?v=${encodeURIComponent(run.video)}`, "YouTube video") : null);
+  const VIDEO_SITES = [
+    ["YouTube", "youtube.com", "youtu.be"], ["TikTok", "tiktok.com"], ["Instagram", "instagram.com"], ["Facebook", "facebook.com", "fb.watch"],
+    ["X", "x.com", "twitter.com"], ["Twitch", "twitch.tv"], ["Vimeo", "vimeo.com"], ["Reddit", "reddit.com", "redd.it"],
+    ["Bluesky", "bsky.app"], ["Threads", "threads.net", "threads.com"], ["Dailymotion", "dailymotion.com"],
+  ];
+  /// { site, href } of a video on one of these sites (the hall has the same list), or null
+  function video(text) {
+    let url;
+    try { url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`); } catch { return null; }
+    url.protocol = "https:";
+    const site = VIDEO_SITES.find(([, ...hosts]) => hosts.some((h) => url.hostname == h || url.hostname.endsWith(`.${h}`)));
+    return site && url.pathname.length > 1 ? { site: site[0], href: url.href } : null;
+  }
+  function video_link(run) {
+    const v = run.video ? video(run.video) : null;
+    return v && link(v.href, `Video on ${v.site}`);
+  }
 
   async function ask(path, options) {
     let answer;
@@ -89,15 +106,21 @@
   function show_list(runs) {
     const platform = $("platform").value;
     const shown = runs.filter((r) => !platform || r.platform == platform);
-    $("rows").replaceChildren(...shown.map((run, i) => {
+    const place = {};
+    $("rows").replaceChildren(...shown.flatMap((run) => {
+      const kind = medal(run);
+      const first = !place[kind];
+      place[kind] = (place[kind] ?? 0) + 1;
       const who = el("td", {}, link(own_address(run.id), names(run), "pilot"));
       if (run.country) who.append(el("span", { className: "from" }, country_names.of(run.country)));
       const links = [social_link(run), video_link(run)].filter(Boolean);
       if (links.length) who.append(el("span", { className: "links" }, ...links));
-      return el("tr", {},
-        el("td", { className: "rank" }, String(i + 1)), who, el("td", {}, stars(run)),
-        el("td", { className: "num" }, score(run)), el("td", { className: "num" }, time(run.secs)),
-        el("td", {}, run.platform == "mobile" ? "Mobile" : "PC"), el("td", {}, watch_link(run, "Watch")));
+      const row = el("tr", {},
+        el("td", { className: "rank" }, String(place[kind])), who, el("td", { className: "num" }, score(run)),
+        el("td", { className: "num" }, String(run.deaths)), el("td", { className: "num" }, String(run.left_behind)),
+        el("td", { className: "num" }, time(run.secs)), el("td", {}, run.platform == "mobile" ? "Mobile" : "PC"),
+        el("td", {}, watch_link(run, "Watch")));
+      return first ? [el("tr", { className: "medal-row" }, el("th", { colSpan: 8, scope: "rowgroup" }, medal_badge(kind), MEDALS[kind])), row] : [row];
     }));
     $("list").hidden = shown.length == 0;
     say(shown.length ? "" : runs.length ? "Nobody on that platform yet." : "Nobody has made it to the end yet. The first place is free.");
@@ -116,7 +139,8 @@
 
   function show_run(run) {
     document.title = `${names(run)} in the Twin Karumba hall of fame`;
-    $("run-name").textContent = names(run);
+    const kind = medal(run);
+    $("run-name").replaceChildren(names(run), medal_badge(kind));
     $("run-facts").replaceChildren(...[
       ...feats(run).map(([yes, good, bad]) => el("li", { className: yes ? "won" : "" }, yes ? good : bad)),
     ]);
@@ -128,6 +152,7 @@
     $("run-links").hidden = !links.length;
     const watch = watch_link(run, "Watch this run", "btn");
     $("run-buttons").replaceChildren(...[watch].filter(Boolean));
+    show_share(run, kind);
     const copy = el("button", { type: "button", className: "btn secondary" }, "Copy the link");
     copy.onclick = async () => {
       try {
@@ -140,6 +165,28 @@
     };
     $("run-buttons").append(copy);
     $("run").hidden = false;
+  }
+
+  function show_share(run, kind) {
+    const here = new URL(own_address(run.id), location.href).href;
+    const text = `${names(run)} won a ${kind} medal in Twin Karumba with ${score(run)} points!`;
+    const [u, t, both] = [here, text, `${text} ${here}`].map(encodeURIComponent);
+    const places = [
+      ["X", `https://x.com/intent/post?text=${t}&url=${u}`],
+      ["Facebook", `https://www.facebook.com/sharer/sharer.php?u=${u}`],
+      ["Reddit", `https://www.reddit.com/submit?url=${u}&title=${t}`],
+      ["Bluesky", `https://bsky.app/intent/compose?text=${both}`],
+      ["Threads", `https://www.threads.net/intent/post?text=${both}`],
+      ["WhatsApp", `https://wa.me/?text=${both}`],
+      ["Telegram", `https://t.me/share/url?url=${u}&text=${t}`],
+    ].map(([name, href]) => Object.assign(link(href, name), { target: "_blank" }));
+    // phones have their own share menu, with every app on it
+    if (navigator.share) {
+      const more = el("button", { type: "button", className: "btn secondary" }, "Share…");
+      more.onclick = () => navigator.share({ title: document.title, text, url: here }).catch(() => { /* closed again */ });
+      $("run-buttons").append(more);
+    }
+    $("run-share").replaceChildren("Share on ", ...places);
   }
 
   const key_name = (id) => `hall-key-${id}`;
@@ -156,13 +203,12 @@
     try { return localStorage.getItem(key_name(id)); } catch { return null; }
   }
 
-  /// "https://youtu.be/abc...", a watch, live or shorts address, or just the id
-  function video_id(text) {
+  function video_address(text) {
     text = text.trim();
-    if (text == "" || /^[\w-]{11}$/.test(text)) return text;
-    const m = text.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/))([\w-]{11})(?![\w-])/);
-    if (!m) throw new Error("That doesn't look like a YouTube video link.");
-    return m[1];
+    if (text == "") return "";
+    const v = video(text);
+    if (!v) throw new Error(`The video link has to be on one of these: ${VIDEO_SITES.map((s) => s[0]).join(", ")}.`);
+    return v.href;
   }
 
   function show_form(run, key) {
@@ -174,7 +220,7 @@
     form.country.value = run.country ?? "";
     form.social.value = run.social ?? "";
     form.handle.value = run.handle ?? "";
-    form.video.value = run.video ? `https://youtu.be/${run.video}` : "";
+    form.video.value = run.video ?? "";
     const social_changed = () => { $("handle-label").hidden = !form.social.value; form.handle.required = !!form.social.value; };
     form.social.onchange = social_changed;
     social_changed();
@@ -184,7 +230,7 @@
       form.save.disabled = true;
       try {
         const social = form.social.value;
-        const change = { country: form.country.value, social, handle: social ? form.handle.value.trim().replace(/^@/, "") : "", video: video_id(form.video.value) };
+        const change = { country: form.country.value, social, handle: social ? form.handle.value.trim().replace(/^@/, "") : "", video: video_address(form.video.value) };
         await ask(`/runs/${run.id}`, { method: "PATCH", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(change) });
         for (const k in change) run[k] = change[k] || null;
         show_run(run);
