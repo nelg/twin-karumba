@@ -52,7 +52,7 @@
   const MEDALS = {
     gold: "the whole game without a level code, no ships lost and no pilot left behind",
     silver: "the whole game without a level code",
-    bronze: "made it to the end with a level code",
+    bronze: "every level finished, over several runs",
   };
   function medal(run) {
     if (run.codes) return "bronze";
@@ -61,9 +61,9 @@
   const medal_badge = (kind) => el("span", { className: `medal ${kind}` }, `${kind[0].toUpperCase()}${kind.slice(1)}`);
 
   function watch_link(run, text, cls) {
-    // a recording only plays on the version of the game that made it, and not
-    // every bronze run has one
-    if (!run.recorded || !/^\d+\.\d+\.\d+$/.test(run.version)) return null;
+    // a recording only plays on the version of the game that made it, or with the
+    // same levels and rules: that version's own play page always does
+    if (!/^\d+\.\d+\.\d+$/.test(run.version)) return null;
     const replay = `${HALL}/runs/${run.id}/recording`;
     return link(`play/v${run.version}/?replay=${encodeURIComponent(replay)}`, text, cls);
   }
