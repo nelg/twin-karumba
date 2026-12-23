@@ -9,6 +9,7 @@
 //! (kills, sounds) to apply afterwards. That keeps the borrow checker happy without
 //! needing shared pointers.
 
+use crate::det::Det;
 use crate::assets::{Sfx, Sprites};
 use crate::fx::{AnimKind, Fx};
 use crate::level::{Level, Thing, SCREEN_H, SCREEN_W, TILE};
@@ -196,7 +197,7 @@ impl Player {
     /// A local point on the ship (art px at scale 1) rotated by the tilt, in world px.
     pub fn local(&self, p: Vec2, scale: f32) -> Vec2 {
         let a = self.rot();
-        let (s, c) = a.sin_cos();
+        let (s, c) = a.dsin_cos();
         let mut q = p * scale;
         if self.small {
             // the Midge is about a third of the KX-2: its gun, winch and hitbox sit closer in
@@ -597,7 +598,7 @@ impl Panel {
     /// From the middle of the mirror to one of its ends. It spans one tile across, so
     /// panels on neighbouring tiles touch, but a steep one is at most 32 art px long.
     pub fn arm(&self) -> Vec2 {
-        let (s, c) = self.slope.to_radians().sin_cos();
+        let (s, c) = self.slope.to_radians().dsin_cos();
         vec2(c, -s) * (TILE / 2.0 / c.abs().max(0.01)).min(16.0)
     }
 
@@ -725,6 +726,7 @@ impl Game {
     pub fn new(cfg: Cfg, level: &Level, two_players: bool, hiscore: i32, level_no: usize, carry: Option<[i32; 2]>) -> Game {
         let sections = level.sections();
         level.gate_open.set(false);
+        level.open_cols.borrow_mut().clear();
         // Group swarm letters (S whirlers, Q blades, Y cones, X panel fighters) that sit
         // close together into swarms.
         let mut swarm_of = vec![None; level.things.len()];
@@ -1839,7 +1841,7 @@ impl Game {
             // target or terrain. `s` is the distance along the beam.
             // (level 4: plus the angle picked in the briefing, and turning on solar panels)
             let a = (p.tilt + p.laser_adj).to_radians();
-            let dir = vec2(a.cos() * p.face, a.sin());
+            let dir = vec2(a.dcos() * p.face, a.dsin());
             let (bends, end, hit) = self.trace_laser(level, tip, dir);
             for &(k, _) in &bends {
                 self.panels[k].lit = 0.1;
@@ -1892,13 +1894,13 @@ impl Game {
                             .filter(|e| !e.dead && (e.x - from.x) * face > 20.0 && (e.x - from.x).abs() < 700.0)
                             .min_by(|q, r| q.pos().distance(from).total_cmp(&r.pos().distance(from)));
                         match near {
-                            Some(e) => (e.y - from.y).atan2((e.x - from.x).abs()).clamp(-5f32.to_radians(), 5f32.to_radians()),
+                            Some(e) => (e.y - from.y).datan2((e.x - from.x).abs()).clamp(-5f32.to_radians(), 5f32.to_radians()),
                             None => 0.0,
                         }
                     };
                 }
                 let p = &mut self.players[i];
-                self.bullets.push(Bullet { owner: i, x: from.x, y: from.y, vx: a.cos() * speed * p.face, vy: a.sin() * speed, dead: false, proton: midge });
+                self.bullets.push(Bullet { owner: i, x: from.x, y: from.y, vx: a.dcos() * speed * p.face, vy: a.dsin() * speed, dead: false, proton: midge });
                 p.fire_cd = cfg.fire_interval;
                 p.fuel -= cfg.fuel_per_shot; // every bullet and bomb burns a little fuel
                 p.muzzle_t = 0.05;
@@ -1917,7 +1919,7 @@ impl Game {
                 + gen_range(-cfg.bomb_jitter_angle, cfg.bomb_jitter_angle);
             let g = cfg.bomb_gravity * (1.0 + gen_range(-cfg.bomb_jitter_gravity, cfg.bomb_jitter_gravity));
             // landing point: march along the line at theta from vertical until it meets ground
-            let (s, c) = theta.to_radians().sin_cos();
+            let (s, c) = theta.to_radians().dsin_cos();
             let mut d = 0.0;
             let mut land = vec2(m.x, level.ground_at(m.x, m.y));
             while d < 900.0 {
@@ -2532,7 +2534,7 @@ impl Game {
                     // effective barrel elevations given the ground tilt
                     let tilt = if e.flip { slope } else { -slope };
                     let elevs: Vec<f32> = if is_tank { cfg.tank_elev.clone() } else { vec![cfg.truck_elev] };
-                    let a = (-(dy)).atan2(dx.abs()).to_degrees(); // angle up to the player
+                    let a = (-(dy)).datan2(dx.abs()).to_degrees(); // angle up to the player
                     let mut best = 0;
                     for (i, el) in elevs.iter().enumerate() {
                         if (a - (el + tilt)).abs() < (a - (elevs[best] + tilt)).abs() {
@@ -2544,7 +2546,7 @@ impl Game {
                     let diff = a - eff;
                     let in_range = dx.abs() < 650.0 && dy < 0.0 && palive && on_screen;
                     if in_range && diff.abs() < cfg.tank_tol && e.cd <= 0.0 {
-                        let dir = vec2(if e.flip { 1.0 } else { -1.0 } * eff.to_radians().cos(), -eff.to_radians().sin());
+                        let dir = vec2(if e.flip { 1.0 } else { -1.0 } * eff.to_radians().dcos(), -eff.to_radians().dsin());
                         let tip = vec2(e.x, e.y - 8.0) + dir * 22.0;
                         if is_tank {
                             new_shots.push(Shot { kind: ShotKind::Shell, x: tip.x, y: tip.y, vx: dir.x * cfg.e_shell_speed * 0.55, vy: dir.y * cfg.e_shell_speed * 0.55, accel: 0.0, t: 0.0, dead: false, hit_mask: [false; 2] });
@@ -2572,7 +2574,7 @@ impl Game {
                         if e.cd2 <= 0.0 {
                             e.n -= 1;
                             e.cd2 = cfg.truck_gap;
-                            let dir = vec2(if e.flip { 1.0 } else { -1.0 } * e.aim.to_radians().cos(), -e.aim.to_radians().sin());
+                            let dir = vec2(if e.flip { 1.0 } else { -1.0 } * e.aim.to_radians().dcos(), -e.aim.to_radians().dsin());
                             let tip = vec2(e.x, e.y - 10.0) + dir * 20.0;
                             new_shots.push(Shot { kind: ShotKind::Rocket, x: tip.x, y: tip.y, vx: dir.x * cfg.e_rocket_speed, vy: dir.y * cfg.e_rocket_speed, accel: cfg.e_rocket_accel, t: 0.0, dead: false, hit_mask: [false; 2] });
                             sounds.push(("rocket-launch", 0.4));
@@ -2583,7 +2585,7 @@ impl Game {
                 }
                 Kind::Tower => {
                     // angle from pointing left (0) through up (90) to right (180)
-                    let want = (-(dy)).atan2(-dx).to_degrees();
+                    let want = (-(dy)).datan2(-dx).to_degrees();
                     let want = if want < 0.0 { if dx < 0.0 { 0.0 } else { 180.0 } } else { want };
                     let step = cfg.tower_turn * dt;
                     e.aim += (want - e.aim).clamp(-step, step);
@@ -2595,7 +2597,7 @@ impl Game {
                             e.cd2 = 0.12;
                             e.fire_t = 0.1;
                             let a = e.aim.to_radians();
-                            let tip = vec2(e.x - a.cos() * 16.0, e.y - 18.0 - a.sin() * 12.0);
+                            let tip = vec2(e.x - a.dcos() * 16.0, e.y - 18.0 - a.dsin() * 12.0);
                             new_shots.push(aimed(tip.x, tip.y, cfg.e_bullet_speed * 0.5, ShotKind::Bullet));
                             sounds.push(("enemy-shot", 0.35));
                         }
@@ -2711,7 +2713,7 @@ impl Game {
                     let d = vec2(tx - e.x, e.oy - e.y);
                     let sp = cfg.fighter_speed * cfg.l2_fighter_speed;
                     // turn towards the target point; keep the nose pointing left-ish
-                    let want = d.y.atan2(d.x);
+                    let want = d.y.datan2(d.x);
                     let mut diff = want - e.ang;
                     while diff > PI {
                         diff -= 2.0 * PI;
@@ -2721,7 +2723,7 @@ impl Game {
                     }
                     if d.length() > 12.0 {
                         e.ang += diff.clamp(-3.0 * dt, 3.0 * dt);
-                        let v = vec2(e.ang.cos(), e.ang.sin()) * sp * (d.length() / 120.0).min(1.0);
+                        let v = vec2(e.ang.dcos(), e.ang.dsin()) * sp * (d.length() / 120.0).min(1.0);
                         let (nx, ny) = (e.x + v.x * dt + 0.0, e.y + v.y * dt);
                         if level.solid(nx, ny) || level.solid(nx - 24.0, ny) || level.solid(nx + 24.0, ny) {
                             e.cd2 = 0.0; // heading into the land: pick somewhere else
@@ -2739,7 +2741,7 @@ impl Game {
                         e.state = 10;
                         e.cd = gen_range(cfg.l2_fighter_fire.0, cfg.l2_fighter_fire.1);
                         if palive {
-                            let face = if e.ang.cos() < 0.0 { -1.0 } else { 1.0 };
+                            let face = if e.ang.dcos() < 0.0 { -1.0 } else { 1.0 };
                             new_shots.push(aimed(e.x + face * 33.0, e.y, cfg.e_bullet_speed * 0.5, ShotKind::Bullet));
                             sounds.push(("enemy-shot", 0.45));
                         }
@@ -2748,7 +2750,7 @@ impl Game {
                 Kind::Fighter => {
                     // heading `ang`: PI = flying left
                     if e.state == 0 {
-                        let want = (dy).atan2(dx);
+                        let want = (dy).datan2(dx);
                         let mut diff = want - e.ang;
                         while diff > PI {
                             diff -= 2.0 * PI;
@@ -2797,13 +2799,13 @@ impl Game {
                     let sp = cfg.fighter_speed * if e.state == 1 { 1.3 } else { 1.0 };
                     // look ahead along the heading: turn hard away from land in the way
                     // (up over a hill, down under a cave roof)
-                    let probe = |d: f32, a: f32| level.solid(e.x + a.cos() * d, e.y + a.sin() * d);
+                    let probe = |d: f32, a: f32| level.solid(e.x + a.dcos() * d, e.y + a.dsin() * d);
                     if probe(70.0, e.ang) || probe(40.0, e.ang) {
                         let hard = 6.0 * dt;
-                        let lr = if e.ang.cos() < 0.0 { -1.0 } else { 1.0 }; // flying left: up = turn +
+                        let lr = if e.ang.dcos() < 0.0 { -1.0 } else { 1.0 }; // flying left: up = turn +
                         let up = e.ang - lr * 0.7;
                         let down = e.ang + lr * 0.7;
-                        if !probe(70.0, up) && (up.sin() < 0.0 || probe(70.0, down)) {
+                        if !probe(70.0, up) && (up.dsin() < 0.0 || probe(70.0, down)) {
                             e.ang -= lr * hard;
                         } else if !probe(70.0, down) {
                             e.ang += lr * hard;
@@ -2811,8 +2813,8 @@ impl Game {
                             e.ang -= lr * hard;
                         }
                     }
-                    let nx = e.x + e.ang.cos() * sp * dt;
-                    let ny = e.y + e.ang.sin() * sp * dt;
+                    let nx = e.x + e.ang.dcos() * sp * dt;
+                    let ny = e.y + e.ang.dsin() * sp * dt;
                     // never into the land: slide along it instead
                     let (top, bot) = open_band(level, &obstacles, nx, e.y, 12.0, Kind::Fighter.half(), cam_y);
                     let hh = Kind::Fighter.half().1 + 3.0;
@@ -2831,7 +2833,7 @@ impl Game {
                         let gy = level.ground_at(e.x, e.y) - 30.0;
                         let cy = level.ceil_at(e.x, e.y).max(cam_y + HUD_H) + 20.0;
                         e.oy = e.oy.clamp(cy, gy);
-                        e.y = e.oy + (e.t * 2.0).sin() * cfg.chop_bob * 0.5;
+                        e.y = e.oy + (e.t * 2.0).dsin() * cfg.chop_bob * 0.5;
                         if e.cd <= 0.0 && palive && on_screen {
                             e.cd = cfg.chop_fire;
                             new_shots.push(Shot { kind: ShotKind::Bullet, x: e.x - 30.0, y: e.y + 4.0, vx: -cfg.e_bullet_speed * 0.5, vy: 0.0, accel: 0.0, t: 0.0, dead: false, hit_mask: [false; 2] });
@@ -2867,7 +2869,7 @@ impl Game {
                     // slow up-and-down ride (it holds a little slower while firing)
                     let speed = if e.state == 2 { 0.35 } else { 0.8 };
                     e.fire_t += dt * speed; // fire_t: where it is in its ride
-                    e.y = e.oy + e.dist * e.fire_t.sin();
+                    e.y = e.oy + e.dist * e.fire_t.dsin();
                     let mouths = [e.y - 22.0, e.y - 2.0, e.y + 18.0];
                     let mx = e.x + 84.0;
                     match e.state {
@@ -2914,13 +2916,13 @@ impl Game {
                         }
                     } else {
                         // slow drift up and down, a little sway
-                        e.y = e.oy + (e.t * 0.55).sin() * 34.0;
-                        e.x = e.ox + (e.t * 0.35).sin() * 10.0;
+                        e.y = e.oy + (e.t * 0.55).dsin() * 34.0;
+                        e.x = e.ox + (e.t * 0.35).dsin() * 10.0;
                     }
                 }
                 Kind::Balloon => {
-                    e.y = e.oy + (e.t * 2.0 * PI / cfg.balloon_period).sin() * cfg.balloon_bob;
-                    e.x = e.ox + (e.t * 1.3).sin() * 4.0;
+                    e.y = e.oy + (e.t * 2.0 * PI / cfg.balloon_period).dsin() * cfg.balloon_bob;
+                    e.x = e.ox + (e.t * 1.3).dsin() * 4.0;
                 }
                 Kind::Mine => {
                     if palive {
@@ -2946,12 +2948,12 @@ impl Game {
                 }
                 Kind::Turret => {
                     // 0 idle, 1 telegraph (glow), 2 laser on
-                    let ang = (-(dy)).atan2(dx).to_degrees().rem_euclid(360.0);
+                    let ang = (-(dy)).datan2(dx).to_degrees().rem_euclid(360.0);
                     let gun = turret_gun_len(e.var);
                     let mount = vec2(e.x, e.y + 1.0);
                     if e.state == 0 && palive {
                         // the barrel follows the player inside its downward arc
-                        let want = dy.atan2(dx).clamp(0.35, PI - 0.35);
+                        let want = dy.datan2(dx).clamp(0.35, PI - 0.35);
                         let step = 2.5 * dt;
                         e.aim += (want - e.aim).clamp(-step, step);
                     }
@@ -2961,11 +2963,11 @@ impl Game {
                             if palive && on_screen && e.cd <= 0.0 && in_arc && dy.abs() + dx.abs() < 700.0 {
                                 e.state = 1;
                                 e.cd2 = cfg.turret_telegraph;
-                                e.aim = dy.atan2(dx).clamp(0.35, PI - 0.35); // locked now
+                                e.aim = dy.datan2(dx).clamp(0.35, PI - 0.35); // locked now
                             }
                         }
                         1 => {
-                            telegraphs.push(mount + vec2(e.aim.cos(), e.aim.sin()) * gun);
+                            telegraphs.push(mount + vec2(e.aim.dcos(), e.aim.dsin()) * gun);
                             e.cd2 -= dt;
                             if e.cd2 <= 0.0 {
                                 e.state = 2;
@@ -2974,7 +2976,7 @@ impl Game {
                             }
                         }
                         _ => {
-                            let dir = vec2(e.aim.cos(), e.aim.sin());
+                            let dir = vec2(e.aim.dcos(), e.aim.dsin());
                             let from = mount + dir * gun;
                             let mut l = 0.0;
                             while l < 900.0 && !level.solid(from.x + dir.x * l, from.y + dir.y * l) {
@@ -3025,8 +3027,8 @@ impl Game {
             } else {
                 let a = e.member as f32 * cfg.wh_phase_step + cfg.wh_omega * s.ut;
                 let r = cfg.wh_r0 + cfg.wh_growth * s.ut + e.member as f32 * 6.0;
-                e.x = s.cx + a.cos() * r;
-                s.cy + a.sin() * r * 0.8
+                e.x = s.cx + a.dcos() * r;
+                s.cy + a.dsin() * r * 0.8
             };
             e.y = steer_clear(level, &obstacles, e, from_x, from_y, want, cam_y, dt);
             if s.unfurled {
@@ -3971,13 +3973,13 @@ impl Game {
             let b = &mut self.bombs[bi];
             b.t += dt;
             let fade = (b.t / 0.15).min(1.0);
-            let w = cfg.bomb_wobble_px * (2.0 * PI * cfg.bomb_wobble_hz * b.t + b.phase).sin() * fade;
+            let w = cfg.bomb_wobble_px * (2.0 * PI * cfg.bomb_wobble_hz * b.t + b.phase).dsin() * fade;
             b.x = b.x0 + b.vx * b.t + 0.6 * w;
             b.y = b.y0 + 0.5 * b.g * b.t * b.t + 0.25 * w;
             let k = (b.t / b.fall_t).clamp(0.0, 1.0);
             let smooth = k * k * (3.0 - 2.0 * k);
             let target = if b.back { 180.0 - cfg.bomb_impact_pitch } else { cfg.bomb_impact_pitch };
-            b.pitch = target * smooth + cfg.bomb_wobble_pitch * (2.0 * PI * cfg.bomb_wobble_hz * b.t + b.phase * 1.7).sin() * fade;
+            b.pitch = target * smooth + cfg.bomb_wobble_pitch * (2.0 * PI * cfg.bomb_wobble_hz * b.t + b.phase * 1.7).dsin() * fade;
             let (x, y, owner) = (b.x, b.y, b.owner);
             let nose = vec2(x, y + 4.0);
             let mut boom = level.solid(nose.x, nose.y) || y > self.cam_y + SCREEN_H;
@@ -4343,19 +4345,19 @@ impl Game {
             let x = th.x();
             if x > self.cam_x - 120.0 && x < self.cam_x + SCREEN_W + 120.0 {
                 let c = &sp.clouds[1 + th.col % 3];
-                c.draw(0, 0, x, th.y() + (t * 0.5 + th.col as f32).sin() * 3.0, 2.0, 0.0, false, Color::new(1.0, 1.0, 1.0, 0.95));
+                c.draw(0, 0, x, th.y() + (t * 0.5 + th.col as f32).dsin() * 3.0, 2.0, 0.0, false, Color::new(1.0, 1.0, 1.0, 0.95));
             }
         }
         // teammates and walking pilots
         for m in &self.mates {
-            let rot = if m.state == 2 || m.state == 0 { 0.03 * (m.anim * 2.0).sin() } else { 0.0 };
+            let rot = if m.state == 2 || m.state == 0 { 0.03 * (m.anim * 2.0).dsin() } else { 0.0 };
             let frame = ((m.anim * 24.0) as usize) % 8;
             if m.gear > 0.0 {
                 sp.gear.draw(0, ((m.gear * 4.0).round() as usize).min(4), m.x, m.y, self.cfg.scale, rot, m.face_left, WHITE);
             }
             if m.state == 1 || (m.state == 6 && m.t < 0.5) {
                 // turning round: squash to nothing and back
-                let k = ((m.t / 0.5) * PI).cos().abs().max(0.05);
+                let k = ((m.t / 0.5) * PI).dcos().abs().max(0.05);
                 let sz = sp.mates[m.id].size(self.cfg.scale);
                 draw_texture_ex(
                     &sp.mates[m.id].tex,
@@ -4378,7 +4380,7 @@ impl Game {
         for pk in &self.pickups {
             let blink = pk.t > self.cfg.pickup_life - 2.0 && ((pk.t * 10.0) as i32) % 2 == 0;
             if !blink {
-                let y = pk.y + (pk.t * 3.0).sin() * 3.0;
+                let y = pk.y + (pk.t * 3.0).dsin() * 3.0;
                 sp.pickups[pk.owner].draw(pk.kind as usize, ((t * 8.0) as usize) % 4, pk.x, y, 1.0, 0.0, false, WHITE);
             }
         }
@@ -4389,7 +4391,7 @@ impl Game {
         }
         // enemy shots
         for s in &self.shots {
-            let rot = s.vy.atan2(s.vx);
+            let rot = s.vy.datan2(s.vx);
             match s.kind {
                 ShotKind::Bullet => sp.e_bullet.draw(0, ((t * 20.0) as usize) % 2, s.x, s.y, 1.0, rot + PI, false, WHITE),
                 ShotKind::Shell | ShotKind::Flak { .. } => sp.shell.draw(0, ((t * 20.0) as usize) % 2, s.x, s.y, 1.0, rot + PI, false, WHITE),
@@ -4436,9 +4438,9 @@ impl Game {
         // player bullets
         for b in &self.bullets {
             if b.proton {
-                sp.proton.draw(0, ((t * 20.0) as usize) % 3, b.x, b.y, 1.0, b.vy.atan2(b.vx), false, WHITE);
+                sp.proton.draw(0, ((t * 20.0) as usize) % 3, b.x, b.y, 1.0, b.vy.datan2(b.vx), false, WHITE);
             } else {
-                sp.bullet[b.owner].draw(0, ((t * 30.0) as usize) % 2, b.x, b.y, 1.0, b.vy.atan2(b.vx), false, WHITE);
+                sp.bullet[b.owner].draw(0, ((t * 30.0) as usize) % 2, b.x, b.y, 1.0, b.vy.datan2(b.vx), false, WHITE);
             }
         }
         // explosions (normal blend) and smoke
@@ -4476,7 +4478,7 @@ impl Game {
         }
         for pk in &self.pickups {
             let mut c = pc[pk.owner];
-            c.a = 0.35 + 0.15 * (t * 6.0).sin();
+            c.a = 0.35 + 0.15 * (t * 6.0).dsin();
             g(pk.x, pk.y, 22.0, c);
         }
         for a in &self.fx.anims {
@@ -4513,7 +4515,7 @@ impl Game {
                 for &to in p.laser_bends.iter().chain(std::iter::once(&end)) {
                     let len = (to - from).length();
                     let dir = (to - from).normalize_or_zero();
-                    let rot = dir.y.atan2(dir.x);
+                    let rot = dir.y.datan2(dir.x);
                     let mut d = 0.0;
                     while d < len {
                         let w = seg.min(len - d);
@@ -4532,7 +4534,7 @@ impl Game {
             // thruster glow
             if p.alive {
                 let jet = p.local(vec2(-72.0, -6.0), self.cfg.scale);
-                g(jet.x, jet.y, 14.0 + (t * 30.0).sin() * 2.0, Color::new(pc[p.id].r, pc[p.id].g, pc[p.id].b, 0.45));
+                g(jet.x, jet.y, 14.0 + (t * 30.0).dsin() * 2.0, Color::new(pc[p.id].r, pc[p.id].g, pc[p.id].b, 0.45));
             }
         }
         // enemy lasers and telegraphs
@@ -4552,7 +4554,7 @@ impl Game {
             }
             let d = b - a;
             let len = d.length();
-            let ang = d.y.atan2(d.x);
+            let ang = d.y.datan2(d.x);
             let f = ((t * 30.0) as usize) % 4;
             let mut l = 0.0;
             while l < len {
@@ -4564,7 +4566,7 @@ impl Game {
             g(b.x, b.y, 16.0, Color::new(1.0, 0.3, 0.5, 0.8));
         }
         for &p in &self.telegraphs {
-            let k = 0.5 + 0.5 * (t * 30.0).sin();
+            let k = 0.5 + 0.5 * (t * 30.0).dsin();
             g(p.x, p.y, 10.0 + 8.0 * k, Color::new(1.0, 0.3, 0.4, 0.8));
         }
         // shields glow a little
@@ -4578,7 +4580,7 @@ impl Game {
         // level 2 fighters: the nose glows before they fire
         for e in &self.enemies {
             if e.kind == Kind::Fighter && e.state == 11 && !e.dead {
-                let face = if e.ang.cos() < 0.0 { -1.0 } else { 1.0 };
+                let face = if e.ang.dcos() < 0.0 { -1.0 } else { 1.0 };
                 let charge = (1.0 - e.cd / self.cfg.l2_fighter_warn).clamp(0.0, 1.0);
                 let step = ((charge * 4.0) as usize).min(3);
                 sp.fighter_glow.draw(0, step, e.x + face * 33.0, e.y, 1.0, 0.0, face > 0.0, WHITE);
@@ -4588,7 +4590,7 @@ impl Game {
         // the laser bank's core glows
         for e in &self.enemies {
             if e.kind == Kind::Bank && !e.dead {
-                g(e.x - 4.0, e.y, 30.0 + 4.0 * (t * 10.0).sin(), Color::new(1.0, 0.55, 0.2, 0.55));
+                g(e.x - 4.0, e.y, 30.0 + 4.0 * (t * 10.0).dsin(), Color::new(1.0, 0.55, 0.2, 0.55));
             }
         }
         self.fx.draw_glow(glow);
@@ -4665,7 +4667,7 @@ impl Game {
             let k = ((p.reload_t - ready_at) / cfg.reload_time).min(1.0);
             let ease = 1.0 - (1.0 - k).powi(3);
             let bounce = if k >= 1.0 { ((p.reload_t - ready_at - cfg.reload_time) / 0.12).min(1.0) } else { 0.0 };
-            let off = -cfg.reload_slide * (1.0 - ease) + (bounce * PI).sin() * 1.0;
+            let off = -cfg.reload_slide * (1.0 - ease) + (bounce * PI).dsin() * 1.0;
             let m = p.local(BOMB_MOUNT + vec2(0.0, off), cfg.scale);
             sp.torpedo[i].draw(0, 0, m.x, m.y, 0.7, rot, false, col);
         }
@@ -4677,7 +4679,7 @@ impl Game {
             None => 0,
         };
         let frame = ((p.anim * 24.0) as usize) % 8;
-        let bob = if p.move_x.abs() < 0.1 && p.gear <= 0.0 { (p.anim * 3.0).sin() * 1.0 } else { 0.0 };
+        let bob = if p.move_x.abs() < 0.1 && p.gear <= 0.0 { (p.anim * 3.0).dsin() * 1.0 } else { 0.0 };
         if p.gear > 0.0 {
             sp.gear.draw(0, ((p.gear * 4.0).round() as usize).min(4), p.x, p.y + bob, cfg.scale, rot, false, col);
         }
@@ -4689,7 +4691,7 @@ impl Game {
             // way, with a little hop and the far (darker) side showing past halfway
             let u = 1.0 - p.turn_t / TURN_S;
             let (sx, lift, shade) = if p.turn_t > 0.0 {
-                ((PI * u).cos().abs().max(0.08), -(PI * u).sin() * 7.0, 1.0 - 0.35 * (PI * u).sin())
+                ((PI * u).dcos().abs().max(0.08), -(PI * u).dsin() * 7.0, 1.0 - 0.35 * (PI * u).dsin())
             } else {
                 (1.0, 0.0, 1.0)
             };
@@ -4754,7 +4756,7 @@ impl Game {
             Kind::Rock => {
                 let r = &ex.rock[e.var.min(2)];
                 let top = e.y - e.kind.half().1;
-                r.draw(0, 0, e.x, top + r.size(1.0).y / 2.0, 1.0, if e.state == 1 { (e.t * 3.0).sin() * 0.3 } else { 0.0 }, false, w);
+                r.draw(0, 0, e.x, top + r.size(1.0).y / 2.0, 1.0, if e.state == 1 { (e.t * 3.0).dsin() * 0.3 } else { 0.0 }, false, w);
             }
             Kind::Rocket => {
                 if e.state == 0 {
@@ -4765,7 +4767,7 @@ impl Game {
                 sp.rocket.draw(0, anim4, e.x, e.y, 1.0, -PI / 2.0, false, w);
                 if e.state > 0 {
                     // exhaust
-                    draw_rectangle(e.x - 1.5, e.y + 11.0, 3.0, 4.0 + (t * 40.0).sin().abs() * 4.0, Color::new(1.0, 0.8, 0.3, 1.0));
+                    draw_rectangle(e.x - 1.5, e.y + 11.0, 3.0, 4.0 + (t * 40.0).dsin().abs() * 4.0, Color::new(1.0, 0.8, 0.3, 1.0));
                 }
             }
             Kind::Tank => {
@@ -4790,7 +4792,7 @@ impl Game {
             Kind::Drone => sp.drone.draw(0, ((e.t * 20.0) as usize) % 4, e.x, e.y, 1.0, 0.0, e.flip, w),
             Kind::Fighter if self.level_no >= 2 => {
                 // facing whichever way it's flying, tilted a little with its climb
-                let left = e.ang.cos() < 0.0;
+                let left = e.ang.dcos() < 0.0;
                 let tilt = if left { e.ang - PI } else { e.ang };
                 let tilt = (tilt + PI).rem_euclid(2.0 * PI) - PI;
                 sp.fighter_l2.draw(0, anim4, e.x, e.y, 1.0, tilt.clamp(-0.25, 0.25), !left, w);
@@ -4807,7 +4809,7 @@ impl Game {
             Kind::HotAir => {
                 // falling: the envelope is gone, so just the basket and a flame trail tumble down
                 let f = if e.state >= 9 { 1 } else { ((e.t * 4.0) as usize) % 4 };
-                let rot = if e.state >= 9 { 0.4 * e.ang.sin() } else { 0.04 * (e.t * 0.8).sin() };
+                let rot = if e.state >= 9 { 0.4 * e.ang.dsin() } else { 0.04 * (e.t * 0.8).dsin() };
                 let c = if e.state >= 9 { Color::new(0.55, 0.4, 0.35, 1.0) } else { w };
                 sp.hot_air.draw(e.var, f, e.x, e.y, 1.0, rot, false, c);
             }
@@ -4888,7 +4890,7 @@ impl Game {
             }
             Kind::Chopper => {
                 let frame = ((e.t * 24.0) as usize) % 4;
-                ex.chopper.draw(0, frame, e.x, e.y, 1.0, 0.08 * (e.t * 2.0).sin(), false, w);
+                ex.chopper.draw(0, frame, e.x, e.y, 1.0, 0.08 * (e.t * 2.0).dsin(), false, w);
             }
         }
     }
@@ -4911,7 +4913,7 @@ impl Game {
         draw_rectangle(x, y, w, h, Color::new(0.03, 0.03, 0.08, 0.88));
         draw_rectangle_lines(x, y, w, h, 2.0, col);
         // a little speaker that pulses while they talk
-        let r = 5.0 + 2.0 * (t * 12.0).sin().abs();
+        let r = 5.0 + 2.0 * (t * 12.0).dsin().abs();
         draw_circle(x + 18.0, y + 26.0, r, col);
         let who = format!("{} ONE", msg[0].to_uppercase());
         crate::pixel::draw_text_px(&who, x + 34.0, y + 6.0, 1.0, col, None);
@@ -5177,7 +5179,7 @@ fn swarm_pos(s: &Swarm, k: usize) -> Option<Vec2> {
                 r = 140.0 - 60.0 * ease((t - 5.7) / 0.8);
             }
             let a = ang + spin;
-            Some(vec2(cx + r * a.cos(), cy + r * 0.8 * a.sin()))
+            Some(vec2(cx + r * a.dcos(), cy + r * 0.8 * a.dsin()))
         }
         // corkscrew snake: follow the leader, dive to the player's height, one loop, out left
         Kind::Cone => {
@@ -5187,11 +5189,11 @@ fn swarm_pos(s: &Swarm, k: usize) -> Option<Vec2> {
             }
             let (x, y) = if tt > 1.9 && tt < 3.5 {
                 let u = (tt - 1.9) / 1.6 * 2.0 * PI;
-                (1000.0 - 230.0 * 1.9 - 70.0 * u.sin(), s.cy + s.amp * (1.9f32 * 1.6).sin() - 70.0 * (1.0 - u.cos()))
+                (1000.0 - 230.0 * 1.9 - 70.0 * u.dsin(), s.cy + s.amp * (1.9f32 * 1.6).dsin() - 70.0 * (1.0 - u.dcos()))
             } else if tt >= 3.5 {
-                (1000.0 - 230.0 * (tt - 1.6), s.cy + s.amp * ((tt - 1.6) * 1.6).sin())
+                (1000.0 - 230.0 * (tt - 1.6), s.cy + s.amp * ((tt - 1.6) * 1.6).dsin())
             } else {
-                (1000.0 - 230.0 * tt, s.cy + s.amp * (tt * 1.6).sin())
+                (1000.0 - 230.0 * tt, s.cy + s.amp * (tt * 1.6).dsin())
             };
             Some(vec2(x, y))
         }
@@ -5206,7 +5208,7 @@ fn swarm_pos(s: &Swarm, k: usize) -> Option<Vec2> {
             let cx = 1000.0 - 120.0 * tt;
             let cy = s.cy - (pairs - 1.0) * 55.0 + pair as f32 * 110.0;
             let sg = if side == 1 { 1.0 } else { -1.0 };
-            Some(vec2(cx + 55.0 * (1.7 * tt + sg).sin(), cy + sg * 38.0 * (3.4 * tt).sin()))
+            Some(vec2(cx + 55.0 * (1.7 * tt + sg).dsin(), cy + sg * 38.0 * (3.4 * tt).dsin()))
         }
     }
 }
@@ -5257,7 +5259,7 @@ fn draw_overcast(sp: &Sprites, x0: f32, x1: f32, under: f32, cam: f32, t: f32) {
         for k in 0..6u32 {
             let r = |j: u32| hash(seed + k * 7 + j);
             let out = 250.0 + 700.0 * (k as f32 + r(1)) / 6.0;
-            let y = HUD_H + 20.0 + (under - HUD_H) * (0.15 + 0.5 * r(2)) + (t * 0.4 + k as f32).sin() * 3.0;
+            let y = HUD_H + 20.0 + (under - HUD_H) * (0.15 + 0.5 * r(2)) + (t * 0.4 + k as f32).dsin() * 3.0;
             let a = 0.75 * (1.0 - out / 1000.0) + 0.15;
             let w = &sp.wisps[(r(3) * 4.0) as usize % 4];
             w.draw(0, 0, if side < 0.0 { edge - out } else { edge + out }, y, 0.9 + 0.5 * r(4), 0.0, r(5) > 0.5, Color::new(1.0, 1.0, 1.0, a));
@@ -5270,7 +5272,7 @@ fn draw_overcast(sp: &Sprites, x0: f32, x1: f32, under: f32, cam: f32, t: f32) {
             let y = HUD_H + 10.0 + (under - 40.0 - HUD_H) * (0.2 + 0.7 * near * r(2) + 0.1 * r(3));
             let c = &sp.clouds[[0usize, 4, 1, 2, 3][(r(4) * 5.0) as usize % 5]];
             let sc = 1.4 + 0.8 * r(5) * (0.5 + near);
-            c.draw(0, 0, if side < 0.0 { edge - out } else { edge + out }, y + (t * 0.5 + k as f32).sin() * 2.0, sc, 0.0, r(6) > 0.5, Color::new(1.0, 1.0, 1.0, 0.8 + 0.15 * near));
+            c.draw(0, 0, if side < 0.0 { edge - out } else { edge + out }, y + (t * 0.5 + k as f32).dsin() * 2.0, sc, 0.0, r(6) > 0.5, Color::new(1.0, 1.0, 1.0, 0.8 + 0.15 * near));
         }
     }
 }

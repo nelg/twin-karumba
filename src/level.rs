@@ -7,6 +7,7 @@
 //! This follows `levels/src/level_render.py` (the reference parser) so all three
 //! prototypes read the file the same way.
 
+use crate::det::Det;
 use macroquad::math::{vec2, Vec2};
 
 pub const TILE: f32 = 22.5;
@@ -555,7 +556,7 @@ impl Level {
     pub fn slope_deg_at(&self, x: f32, y: f32) -> f32 {
         let a = self.ground_at(x - 4.0, y);
         let b = self.ground_at(x + 4.0, y);
-        ((a - b) / 8.0).atan().to_degrees()
+        ((a - b) / 8.0).datan().to_degrees()
     }
 
     /// Section start columns (digits in the marker lane) as (col, digit).

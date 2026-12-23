@@ -1,0 +1,346 @@
+//! Recording a run and playing it back.
+//!
+//! A recording is not video. It holds what the players pressed, frame by frame, plus the
+//! starting number of the random generator. Playing the same controls into the same game
+//! gives the same run, so a whole game fits in a small file. For that to work:
+//! - the live game and a playback go through the same `apply()`, with rounded controls,
+//! - the game's own code only uses random numbers from macroquad's global generator, which
+//!   `begin()` seeds at the start of each level (nothing drawn on screen may use it),
+//! - the maths has to be the same on every system (`det.rs`).
+//!
+//! A recording only plays back on the version of the game that made it, because any change
+//! to a level or to the tuning changes what happens. The version is in the file.
+//!
+//! The file: "TKR1", then deflate-packed bytes: version, then for each level played its
+//! number, start values and frames. A frame is one byte of flags, and only what changed
+//! since the frame before (see `Writer::frame`).
+
+use crate::game::{Game, Input, Phase};
+use crate::level::Level;
+use macroquad::prelude::*;
+
+const MAGIC: &[u8; 4] = b"TKR1";
+/// Frame times are counted in these, so that 60, 120 and 144 Hz all come out whole.
+const TICKS: f32 = 7200.0;
+/// Every so many frames the recording holds a checksum of the game.
+const CHECK_EVERY: u32 = 300;
+/// The mouse is rounded to 1/4 art px.
+const MOUSE_STEP: f32 = 4.0;
+
+// things that happen between frames, as bits
+pub const LAUNCH: u8 = 1; // fire in the briefing: take off
+pub const JOIN: u8 = 2; // player 2 drops in
+pub const ANGLE_UP: u8 = 4; // touch: the laser angle buttons
+pub const ANGLE_DOWN: u8 = 8;
+
+/// One step of the game: everything that goes into it.
+#[derive(Clone, Copy, Default)]
+pub struct Frame {
+    ticks: u8,
+    acts: u8,
+    inputs: [Input; 2],
+}
+
+/// How a level starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Start {
+    pub level: usize, // 0 = level 1
+    pub two: bool,
+    pub hiscore: i32,
+    pub carry: Option<[i32; 2]>,
+    pub seed: u64,
+}
+
+impl Start {
+    /// A new game of this level, with the random generator seeded.
+    pub fn begin(&self, cfg: &crate::tuning::Cfg, level: &Level) -> Game {
+        rand::srand(self.seed);
+        Game::new(cfg.clone(), level, self.two, self.hiscore, self.level + 1, self.carry)
+    }
+}
+
+/// One step of the game, live or played back.
+pub fn apply(game: &mut Game, level: &Level, f: &Frame) {
+    if f.acts & JOIN != 0 {
+        game.join_p2(level);
+    }
+    if f.acts & (ANGLE_UP | ANGLE_DOWN) != 0 {
+        let d = if f.acts & ANGLE_UP != 0 { -5.0 } else { 5.0 };
+        let most = game.laser_adjust;
+        let p = &mut game.players[0];
+        p.laser_adj = (p.laser_adj.round() + d).clamp(-most, most);
+    }
+    if f.acts & LAUNCH != 0 && matches!(game.phase, Phase::Briefing(_)) {
+        game.launch();
+    }
+    game.update(level, f.inputs, f.ticks as f32 / TICKS);
+}
+
+/// A number that changes if anything important in the game is different.
+pub fn checksum(g: &Game) -> u32 {
+    let mut h = 0x811c_9dc5u32; // FNV-1a
+    let mut add = |v: u32| {
+        for b in v.to_le_bytes() {
+            h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+        }
+    };
+    for p in &g.players {
+        add(p.x.to_bits());
+        add(p.y.to_bits());
+        add(p.fuel.to_bits());
+        add(p.score as u32);
+        add(p.lives as u32);
+    }
+    add(g.cam_x.to_bits());
+    add(g.cam_y.to_bits());
+    add(g.enemies.len() as u32);
+    for e in &g.enemies {
+        add(e.x.to_bits());
+        add(e.y.to_bits());
+        add(e.dead as u32);
+    }
+    h
+}
+
+// ------------------------------------------------------------------ bytes
+
+fn round_input(i: &Input) -> Input {
+    let axis = |v: f32| (v.clamp(-1.0, 1.0) * 100.0).round() / 100.0;
+    let px = |v: f32| (v.clamp(-4000.0, 4000.0) * MOUSE_STEP).round() / MOUSE_STEP;
+    Input { mx: axis(i.mx), my: axis(i.my), mouse: i.mouse.map(|m| vec2(px(m.x), px(m.y))), ..*i }
+}
+
+fn buttons(i: &Input) -> u8 {
+    i.fire as u8 | (i.bomb as u8) << 1 | (i.crane as u8) << 2 | (i.auto_crane as u8) << 3 | (i.mouse.is_some() as u8) << 4
+}
+
+fn mouse_steps(i: &Input) -> (i32, i32) {
+    i.mouse.map(|m| ((m.x * MOUSE_STEP) as i32, (m.y * MOUSE_STEP) as i32)).unwrap_or((0, 0))
+}
+
+fn put_i32(out: &mut Vec<u8>, v: i32) {
+    out.extend(v.to_le_bytes());
+}
+
+// flags of a frame
+const F_TICKS: u8 = 1;
+const F_ACTS: u8 = 2;
+const F_BUTTONS: [u8; 2] = [4, 8]; // P1, P2: buttons and stick
+const F_MOUSE: u8 = 16; // P1's mouse moved a little: two signed bytes
+const F_MOUSE_FAR: u8 = 32; // moved further: two 16 bit numbers
+const F_CHECK: u8 = 64; // a checksum of the game before this frame
+const F_END: u8 = 128; // no frame: this level's recording ends here
+
+/// Records a run as it's played.
+#[derive(Default)]
+pub struct Recorder {
+    bytes: Vec<u8>,
+    last: Frame,
+    left: f32, // the part of the frame time that didn't fill a tick
+    frames: u32,
+    open: bool,
+}
+
+impl Recorder {
+    /// A level starts. `fresh`: a new run, else it goes on from the level before.
+    pub fn start(&mut self, s: &Start, fresh: bool) {
+        if fresh {
+            self.bytes.clear();
+            let v = env!("CARGO_PKG_VERSION").as_bytes();
+            self.bytes.push(v.len() as u8);
+            self.bytes.extend(v);
+        } else {
+            self.end();
+        }
+        self.bytes.push(s.level as u8 + 1);
+        self.bytes.push(s.two as u8 | (s.carry.is_some() as u8) << 1);
+        put_i32(&mut self.bytes, s.hiscore);
+        for c in s.carry.iter().flatten() {
+            put_i32(&mut self.bytes, *c);
+        }
+        self.bytes.extend(s.seed.to_le_bytes());
+        self.last = Frame::default();
+        self.left = 0.0;
+        self.frames = 0;
+        self.open = true;
+    }
+
+    fn end(&mut self) {
+        if self.open {
+            self.bytes.push(F_END);
+            self.open = false;
+        }
+    }
+
+    /// Rounds a live frame to what the recording can hold, and records it.
+    pub fn frame(&mut self, game: &Game, acts: u8, inputs: [Input; 2], dt: f32) -> Frame {
+        let want = dt * TICKS + self.left;
+        let ticks = want.round().clamp(1.0, 240.0);
+        self.left = (want - ticks).clamp(-1.0, 1.0);
+        let f = Frame { ticks: ticks as u8, acts, inputs: [round_input(&inputs[0]), round_input(&inputs[1])] };
+        if !self.open {
+            return f;
+        }
+        let mut flags = 0u8;
+        let mut data: Vec<u8> = Vec::new();
+        if self.frames > 0 && self.frames % CHECK_EVERY == 0 {
+            flags |= F_CHECK;
+            data.extend(checksum(game).to_le_bytes());
+        }
+        if f.ticks != self.last.ticks {
+            flags |= F_TICKS;
+            data.push(f.ticks);
+        }
+        if acts != 0 {
+            flags |= F_ACTS;
+            data.push(acts);
+        }
+        for k in 0..2 {
+            let (a, b) = (&f.inputs[k], &self.last.inputs[k]);
+            if buttons(a) != buttons(b) || a.mx != b.mx || a.my != b.my {
+                flags |= F_BUTTONS[k];
+                data.extend([buttons(a), (a.mx * 100.0).round() as i8 as u8, (a.my * 100.0).round() as i8 as u8]);
+            }
+        }
+        let (m, was) = (mouse_steps(&f.inputs[0]), mouse_steps(&self.last.inputs[0]));
+        let d = (m.0 - was.0, m.1 - was.1);
+        if d != (0, 0) {
+            if let (Ok(x), Ok(y)) = (i8::try_from(d.0), i8::try_from(d.1)) {
+                flags |= F_MOUSE;
+                data.extend([x as u8, y as u8]);
+            } else {
+                flags |= F_MOUSE_FAR;
+                data.extend((m.0 as i16).to_le_bytes());
+                data.extend((m.1 as i16).to_le_bytes());
+            }
+        }
+        self.bytes.push(flags);
+        self.bytes.extend(data);
+        self.last = f;
+        self.frames += 1;
+        f
+    }
+
+    /// The recording so far, as a file.
+    pub fn file(&self) -> Vec<u8> {
+        let mut raw = self.bytes.clone();
+        if self.open {
+            raw.push(F_END);
+        }
+        let mut out = MAGIC.to_vec();
+        out.extend(miniz_oxide::deflate::compress_to_vec(&raw, 8));
+        out
+    }
+}
+
+/// Reads a recording back, frame by frame.
+pub struct Playback {
+    bytes: Vec<u8>,
+    at: usize,
+    last: Frame,
+    /// The version of the game that made it.
+    pub version: String,
+    /// Checksums that matched, and that didn't (then the picture isn't the real run any more).
+    pub good: u32,
+    pub bad: u32,
+}
+
+impl Playback {
+    pub fn open(file: &[u8]) -> Result<Playback, String> {
+        let packed = file.strip_prefix(MAGIC).ok_or("NOT A TWIN KARUMBA RECORDING")?;
+        // (the limit is hours of play: a made-up file can't fill the memory)
+        let bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, 64 << 20).map_err(|_| "THE RECORDING IS DAMAGED")?;
+        let mut p = Playback { bytes, at: 0, last: Frame::default(), version: String::new(), good: 0, bad: 0 };
+        let n = p.byte().unwrap_or(0) as usize;
+        let v = p.take(n).ok_or("THE RECORDING IS DAMAGED")?;
+        p.version = String::from_utf8_lossy(&v).into_owned();
+        Ok(p)
+    }
+
+    fn take(&mut self, n: usize) -> Option<Vec<u8>> {
+        let v = self.bytes.get(self.at..self.at + n)?.to_vec();
+        self.at += n;
+        Some(v)
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        self.take(1).map(|v| v[0])
+    }
+
+    fn i32(&mut self) -> Option<i32> {
+        self.take(4).map(|v| i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+    }
+
+    /// The next level's start, or None at the end of the run.
+    pub fn next_level(&mut self, levels: usize) -> Option<Start> {
+        let level = self.byte()? as usize;
+        let bits = self.byte()?;
+        let hiscore = self.i32()?;
+        let carry = if bits & 2 != 0 { Some([self.i32()?, self.i32()?]) } else { None };
+        let s = self.take(8)?;
+        let mut seed = [0u8; 8];
+        seed.copy_from_slice(&s);
+        self.last = Frame::default();
+        if level == 0 || level > levels {
+            return None;
+        }
+        Some(Start { level: level - 1, two: bits & 1 != 0, hiscore, carry, seed: u64::from_le_bytes(seed) })
+    }
+
+    /// The next frame of this level, or None at its end. Compares the checksums on the way.
+    pub fn frame(&mut self, game: &Game) -> Option<Frame> {
+        let flags = self.byte()?;
+        if flags & F_END != 0 {
+            return None;
+        }
+        if flags & F_CHECK != 0 {
+            if self.i32()? as u32 == checksum(game) {
+                self.good += 1;
+            } else {
+                self.bad += 1;
+            }
+        }
+        let mut f = Frame { acts: 0, ..self.last };
+        if flags & F_TICKS != 0 {
+            f.ticks = self.byte()?;
+        }
+        if flags & F_ACTS != 0 {
+            f.acts = self.byte()?;
+        }
+        for k in 0..2 {
+            if flags & F_BUTTONS[k] != 0 {
+                let v = self.take(3)?;
+                let (b, i) = (v[0], &mut f.inputs[k]);
+                i.fire = b & 1 != 0;
+                i.bomb = b & 2 != 0;
+                i.crane = b & 4 != 0;
+                i.auto_crane = b & 8 != 0;
+                i.mouse = if b & 16 != 0 { i.mouse.or(Some(Vec2::ZERO)) } else { None };
+                i.mx = v[1] as i8 as f32 / 100.0;
+                i.my = v[2] as i8 as f32 / 100.0;
+            }
+        }
+        if flags & (F_MOUSE | F_MOUSE_FAR) != 0 {
+            let was = mouse_steps(&f.inputs[0]);
+            let m = if flags & F_MOUSE != 0 {
+                let v = self.take(2)?;
+                (was.0 + v[0] as i8 as i32, was.1 + v[1] as i8 as i32)
+            } else {
+                let v = self.take(4)?;
+                (i16::from_le_bytes([v[0], v[1]]) as i32, i16::from_le_bytes([v[2], v[3]]) as i32)
+            };
+            if f.inputs[0].mouse.is_some() {
+                f.inputs[0].mouse = Some(vec2(m.0 as f32, m.1 as f32) / MOUSE_STEP);
+            }
+        }
+        self.last = f;
+        Some(f)
+    }
+}
+
+impl Frame {
+    /// How long the frame took when it was played, in seconds.
+    pub fn secs(&self) -> f32 {
+        self.ticks as f32 / TICKS
+    }
+}

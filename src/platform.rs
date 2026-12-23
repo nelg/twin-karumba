@@ -123,3 +123,12 @@ pub fn ready() {
         js::tk_ready()
     }
 }
+
+/// A line for the terminal, or the browser's console.
+pub fn log(text: &str) {
+    if WEB {
+        macroquad::logging::info!("{}", text);
+    } else {
+        eprintln!("{text}");
+    }
+}

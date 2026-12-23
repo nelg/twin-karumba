@@ -3,6 +3,7 @@
 
 mod assets;
 mod audio;
+mod det;
 mod fx;
 mod game;
 mod hud;
@@ -10,6 +11,7 @@ mod level;
 mod music;
 mod pixel;
 mod platform;
+mod replay;
 mod scores;
 mod terrain;
 mod title;
@@ -136,10 +138,31 @@ fn title_screen() -> Screen {
     Screen::Title { sel: 0, t: 0.0, code: String::new(), bad: 0.0, start_level: 1 }
 }
 
-/// Starts level `lvl` (0-based). `carry`: scores from the level before.
-fn start_game(cfg: &tuning::Cfg, levels: &[Level], lvl: usize, two: bool, hiscore: i32, carry: Option<[i32; 2]>) -> Screen {
+/// Starts level `lvl` (0-based) and its recording. `carry`: scores from the level before
+/// (None starts a new run).
+fn start_game(cfg: &tuning::Cfg, levels: &[Level], rec: &mut replay::Recorder, lvl: usize, two: bool, hiscore: i32, carry: Option<[i32; 2]>) -> Screen {
     let lvl = lvl.min(levels.len() - 1);
-    Screen::Play { game: Game::new(cfg.clone(), &levels[lvl], two, hiscore, lvl + 1, carry), paused: false, lvl }
+    let start = replay::Start { level: lvl, two, hiscore, carry, seed: (macroquad::miniquad::date::now() * 1000.0) as u64 };
+    rec.start(&start, carry.is_none());
+    Screen::Play { game: start.begin(cfg, &levels[lvl]), paused: false, lvl }
+}
+
+/// A recording being played back.
+struct Watch {
+    play: replay::Playback,
+    /// seconds of the run still to show
+    ahead: f32,
+}
+
+/// Opens a recording: the playback and its first level.
+fn watch_file(file: &[u8], cfg: &tuning::Cfg, levels: &[Level]) -> Result<(Watch, Screen), String> {
+    let mut play = replay::Playback::open(file)?;
+    if play.version != env!("CARGO_PKG_VERSION") {
+        return Err(format!("RECORDED ON VERSION {}", play.version));
+    }
+    let start = play.next_level(levels.len()).ok_or("THE RECORDING IS EMPTY")?;
+    let screen = Screen::Play { game: start.begin(cfg, &levels[start.level]), paused: false, lvl: start.level };
+    Ok((Watch { play, ahead: 0.0 }, screen))
 }
 
 /// When the game is over: name entry for anyone on the board, else straight to the board.
@@ -543,6 +566,11 @@ async fn main() {
     let fill = cfg!(target_os = "android") || crate::platform::option("TK_FILL").is_some();
     let mut numpad = false;
     let mut title_cam = 0.0f32;
+    // the run being played is recorded; `watch`: a recording being played back instead
+    let mut rec = replay::Recorder::default();
+    let mut acts = 0u8; // what happens before the next frame (replay::LAUNCH ...)
+    let mut watch: Option<Watch> = None;
+    let shake_rng = rand::RandGenerator::new(); // not the game's own random numbers
     let mut show = title::Show::new();
     let mut rotor: Option<u64> = None;
 
@@ -558,8 +586,25 @@ async fn main() {
     // TK_LEVEL=2 starts on level 2 (with TK_PLAY)
     let test_level: usize = crate::platform::option("TK_LEVEL").and_then(|s| s.parse().ok()).unwrap_or(1);
     if let Some(n) = crate::platform::option("TK_PLAY") {
-        screen = start_game(&cfg, &levels, test_level - 1, n == "2", hiscore, None);
+        screen = start_game(&cfg, &levels, &mut rec, test_level - 1, n == "2", hiscore, None);
         music.level = test_level;
+    }
+    // TK_REPLAY=file plays a recording (in the browser ?replay=address)
+    if let Some(name) = crate::platform::option("TK_REPLAY") {
+        let opened = match load_file(&name).await {
+            Ok(file) => watch_file(&file, &cfg, &levels),
+            Err(_) => Err("CAN'T READ THE RECORDING".into()),
+        };
+        match opened {
+            Ok((w, s)) => {
+                if let Screen::Play { lvl, .. } = &s {
+                    music.level = *lvl + 1;
+                }
+                watch = Some(w);
+                screen = s;
+            }
+            Err(e) => platform::log(&format!("replay: {e}")),
+        }
     }
     let fixed_dt = std::env::var("TK_FIXED_DT").is_ok();
     let mut clock = 0.0f32;
@@ -725,7 +770,7 @@ async fn main() {
                     if start && *t > 0.4 {
                         sfx.play("checkpoint", 0.7);
                         music.level = *start_level;
-                        next = Some(start_game(&cfg, &levels, *start_level - 1, *sel == 1, hiscore, None));
+                        next = Some(start_game(&cfg, &levels, &mut rec, *start_level - 1, *sel == 1, hiscore, None));
                     }
                 }
                 // Esc quits from the title (a browser tab has nothing to quit to)
@@ -792,6 +837,35 @@ async fn main() {
                     || !tc.taps.is_empty()
                     || back;
                 if *t > 12.0 || (skip && *t > 1.0) {
+                    next = Some(title_screen());
+                }
+            }
+            Screen::Play { game, paused, lvl } if watch.is_some() => {
+                // a recording plays: pause, hold right (or a finger) to run it 4x, Esc to stop
+                let w = watch.as_mut().expect("checked above");
+                if is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Pause) || tc.pause_tap {
+                    *paused = !*paused;
+                }
+                let quick = is_key_down(KeyCode::Right) || is_key_down(KeyCode::D) || !touches().is_empty();
+                if !*paused {
+                    w.ahead += dt * steps as f32 * if quick { 4.0 } else { 1.0 };
+                }
+                while w.ahead > 0.0 && next.is_none() {
+                    if let Some(f) = w.play.frame(game) {
+                        replay::apply(game, level, &f);
+                        w.ahead -= f.secs();
+                    } else if let Some(start) = w.play.next_level(levels.len()) {
+                        music.level = start.level + 1;
+                        next = Some(Screen::Play { game: start.begin(&cfg, &levels[start.level]), paused: false, lvl: start.level });
+                    } else {
+                        let p = &game.players[0];
+                        let (good, bad) = (w.play.good, w.play.bad);
+                        platform::log(&format!("replay done: level {} score {} lives {} checks {good} right, {bad} wrong, end {:08x}", *lvl + 1, p.score, p.lives, replay::checksum(game)));
+                        next = Some(title_screen());
+                    }
+                }
+                game.play_sounds(&mut sfx);
+                if is_key_pressed(KeyCode::Escape) || back {
                     next = Some(title_screen());
                 }
             }
@@ -866,18 +940,21 @@ async fn main() {
                         && matches!(game.phase, Phase::Playing)
                         && ([KeyCode::Enter, KeyCode::K, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k)) || rctrl_pressed())
                     {
-                        game.join_p2(level);
+                        acts |= replay::JOIN;
                     }
                     let fire_now = rctrl_pressed() || [KeyCode::Space, KeyCode::Enter, KeyCode::KpEnter, KeyCode::F, KeyCode::Z]
                         .iter()
                         .any(|&k| is_key_pressed(k))
                         || tc.fire_tap
                         || !tc.taps.is_empty();
-                    game.update(level, inputs, dt);
+                    let frame = rec.frame(game, std::mem::take(&mut acts), inputs, dt);
+                    replay::apply(game, level, &frame);
                     // test: TK_STEPS=n plays n steps per drawn frame (quick autopilot runs)
                     for _ in 1..steps {
                         if autopilot_on && matches!(game.phase, Phase::Playing | Phase::Takeoff(_) | Phase::Landing(_)) {
-                            game.update(level, [autopilot(game, level), Input::default()], dt);
+                            let inputs = [autopilot(game, level), Input::default()];
+                            let frame = rec.frame(game, 0, inputs, dt);
+                            replay::apply(game, level, &frame);
                         }
                     }
                     game.play_sounds(&mut sfx);
@@ -887,16 +964,15 @@ async fn main() {
                         // (level 4, touch: the angle buttons first; a tap anywhere else goes on)
                         let mut on_pad = false;
                         if tc.enabled && game.laser_adjust > 0.0 {
-                            for (pd, d) in angle_pads().iter().zip([-1.0, 1.0]) {
+                            for (pd, act) in angle_pads().iter().zip([replay::ANGLE_UP, replay::ANGLE_DOWN]) {
                                 if pd.hit(&tc.taps) {
-                                    let p = &mut game.players[0];
-                                    p.laser_adj = (p.laser_adj.round() + d * 5.0).clamp(-game.laser_adjust, game.laser_adjust);
+                                    acts |= act;
                                     on_pad = true;
                                 }
                             }
                         }
                         if t > 1.0 && !on_pad && (fire_now || (crate::platform::option("TK_AUTOPILOT").is_some() && t > 2.0)) {
-                            game.launch();
+                            acts |= replay::LAUNCH;
                         }
                     }
                     match game.phase {
@@ -907,7 +983,7 @@ async fn main() {
                             if *lvl + 1 < levels.len() {
                                 let carry = [game.players[0].score, game.players[1].score];
                                 music.level = *lvl + 2;
-                                next = Some(start_game(&cfg, &levels, *lvl + 1, game.players[1].joined, hiscore, Some(carry)));
+                                next = Some(start_game(&cfg, &levels, &mut rec, *lvl + 1, game.players[1].joined, hiscore, Some(carry)));
                             } else {
                                 // the last level so far: on to the high scores
                                 next = Some(after_game(game, &mut table, auto_name(&tc)));
@@ -921,10 +997,12 @@ async fn main() {
         if let Some(n) = next {
             numpad = false;
             if matches!(n, Screen::Title { .. }) {
+                watch = None;
                 music.title(&sfx.audio);
                 music.level = 1;
             }
             screen = n;
+            acts = 0;
         }
         let lvl = match &screen {
             Screen::Play { lvl, .. } => *lvl,
@@ -963,7 +1041,7 @@ async fn main() {
             Screen::Play { game, .. } => game.fx.shake,
             _ => 0.0,
         };
-        let (sx, sy) = if shake > 0.0 { (rand::gen_range(-shake, shake) * 0.5, rand::gen_range(-shake, shake) * 0.5) } else { (0.0, 0.0) };
+        let (sx, sy) = if shake > 0.0 { (shake_rng.gen_range(-shake, shake) * 0.5, shake_rng.gen_range(-shake, shake) * 0.5) } else { (0.0, 0.0) };
         // snap the camera to half art pixels (= whole screen pixels at 1080p)
         let cam_snap = (cam_x * 2.0).round() / 2.0;
         terrain.prepare(level, cam_snap - 64.0, cam_snap + SCREEN_W + 64.0);
@@ -1093,6 +1171,14 @@ async fn main() {
         next_frame().await;
     }
     table.save("hiscores.txt");
+    // test: TK_RECORD=file keeps the recording of the last run
+    if let Ok(name) = std::env::var("TK_RECORD") {
+        let file = rec.file();
+        eprintln!("recording: {} bytes to {name}", file.len());
+        if let Err(e) = std::fs::write(&name, file) {
+            eprintln!("recording: {e}");
+        }
+    }
 }
 
 /// The name for the high scores when there's nothing to type with (a phone with

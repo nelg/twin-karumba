@@ -2,6 +2,7 @@
 //! Explosions follow the brief: several sprites per blast with different sizes, delays
 //! and fade times, then sparks, smoke and debris; big ones shake the screen.
 
+use crate::det::Det;
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
 
@@ -100,8 +101,8 @@ impl Fx {
             self.parts.push(Particle {
                 x,
                 y,
-                vx: a.cos() * s,
-                vy: a.sin() * s,
+                vx: a.dcos() * s,
+                vy: a.dsin() * s,
                 life,
                 max: life,
                 size: gen_range(1.0, 2.5),
@@ -146,8 +147,8 @@ impl Fx {
             self.parts.push(Particle {
                 x,
                 y,
-                vx: a.cos() * sp,
-                vy: a.sin() * sp,
+                vx: a.dcos() * sp,
+                vy: a.dsin() * sp,
                 life,
                 max: life,
                 size: 2.0,
