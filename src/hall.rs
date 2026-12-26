@@ -1,7 +1,7 @@
 //! Sending a finished run to the online hall of fame (the service is in `hall/`).
 //!
-//! The upload runs on its own thread (in the browser: as a fetch by the page), and the
-//! game asks now and then if there's an answer yet.
+//! Requests run on their own thread (in the browser: as a fetch by the page), and the
+//! game asks now and then if there's an answer yet. Looking at the hall is in `world.rs`.
 
 use crate::hud::{GALLIUM, player_color};
 use crate::level::{Level, SCREEN_H, SCREEN_W};
@@ -18,57 +18,73 @@ pub struct Placed {
     pub key: String,
 }
 
-/// An upload on its way.
-pub struct Upload {
+/// A question to the hall, on its way.
+pub struct Request {
     #[cfg(not(target_arch = "wasm32"))]
     answer: std::sync::mpsc::Receiver<(u16, String)>,
+    /// room for the answer
+    #[cfg(target_arch = "wasm32")]
+    room: Vec<u8>,
 }
 
-impl Upload {
-    /// `address`: the whole address, with the run's numbers in it. `file`: the recording.
+impl Request {
+    /// Sends a run. `address`: the whole address, with the run's numbers in it. `file`: the recording.
+    pub fn send(address: String, file: Vec<u8>) -> Request {
+        Request::start(address, Some(file), 60)
+    }
+
+    /// Asks for what's at an address, for `secs` seconds at most.
+    pub fn get(address: String, secs: u64) -> Request {
+        Request::start(address, None, secs)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn start(address: String, file: Vec<u8>) -> Upload {
+    fn start(address: String, file: Option<Vec<u8>>, secs: u64) -> Request {
         // Rust note: a channel hands the answer from the thread to the game loop
         let (tx, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let agent: ureq::Agent = ureq::Agent::config_builder()
-                .timeout_global(Some(std::time::Duration::from_secs(60)))
+                .timeout_global(Some(std::time::Duration::from_secs(secs)))
                 .http_status_as_error(false)
                 .build()
                 .into();
-            let result = match agent.post(&address).header("Content-Type", "application/octet-stream").send(&file[..]) {
-                Ok(mut r) => (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default()),
-                Err(e) => {
-                    crate::platform::log(&format!("hall of fame: {e}"));
-                    (0, String::new())
-                }
+            let asked = match file {
+                Some(file) => agent.post(&address).header("Content-Type", "application/octet-stream").send(&file[..]),
+                None => agent.get(&address).call(),
             };
+            // (an answer that stops halfway counts as not reached)
+            let result = asked.and_then(|mut r| Ok((r.status().as_u16(), r.body_mut().read_to_string()?))).unwrap_or_else(|e| {
+                crate::platform::log(&format!("hall of fame: {e}"));
+                (0, String::new())
+            });
             let _ = tx.send(result);
         });
-        Upload { answer }
+        Request { answer }
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn start(address: String, file: Vec<u8>) -> Upload {
-        unsafe { crate::platform::js::tk_hall_send(address.as_ptr(), address.len(), file.as_ptr(), file.len()) };
-        Upload {}
+    fn start(address: String, file: Option<Vec<u8>>, secs: u64) -> Request {
+        use crate::platform::js;
+        let room = if file.is_some() { 2000 } else { 1 << 20 };
+        unsafe {
+            match file {
+                Some(file) => js::tk_hall_send(address.as_ptr(), address.len(), file.as_ptr(), file.len(), secs as u32),
+                None => js::tk_hall_get(address.as_ptr(), address.len(), secs as u32),
+            }
+        }
+        Request { room: vec![0; room] }
     }
 
-    /// The hall's answer, once it's there.
-    pub fn poll(&mut self) -> Option<Result<Placed, String>> {
+    /// The hall's answer once it's there: the HTTP status (0: not reached) and the text.
+    pub fn poll(&mut self) -> Option<(u16, String)> {
         #[cfg(not(target_arch = "wasm32"))]
-        let (status, text) = self.answer.try_recv().ok()?;
+        return self.answer.try_recv().ok();
         #[cfg(target_arch = "wasm32")]
-        let (status, text) = {
-            let mut out = [0u8; 2000];
+        {
             let mut status = 0u32;
-            let n = unsafe { crate::platform::js::tk_hall_poll(&mut status, out.as_mut_ptr(), out.len()) };
-            if n < 0 {
-                return None;
-            }
-            (status as u16, String::from_utf8_lossy(&out[..n as usize]).into_owned())
-        };
-        Some(read_answer(status, &text))
+            let n = unsafe { crate::platform::js::tk_hall_poll(&mut status, self.room.as_mut_ptr(), self.room.len()) };
+            (n >= 0).then(|| (status as u16, String::from_utf8_lossy(&self.room[..n as usize]).into_owned()))
+        }
     }
 }
 
@@ -125,7 +141,7 @@ enum Step {
     Missing(Vec<usize>),
     /// typing this player's name
     Name(usize),
-    Sending(Upload),
+    Sending(Request),
     Placed(Placed),
     Failed(String),
 }
@@ -216,9 +232,9 @@ impl Publish {
                 }
             }
             Step::Sending(up) => {
-                if let Some(answer) = up.poll() {
+                if let Some((status, text)) = up.poll() {
                     self.t = 0.0;
-                    self.step = match answer {
+                    self.step = match read_answer(status, &text) {
                         Ok(p) => {
                             crate::platform::log(&format!("hall of fame: run {}", p.id));
                             Step::Placed(p)
@@ -255,7 +271,7 @@ impl Publish {
         if let Some(name) = self.names.get(1) {
             a += &format!("&name2={}", escape(name));
         }
-        self.step = Step::Sending(Upload::start(a, self.file.clone()));
+        self.step = Step::Sending(Request::send(a, self.file.clone()));
     }
 
     pub fn draw(&self, touch: bool, clock: f32) {

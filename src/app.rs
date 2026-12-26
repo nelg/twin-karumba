@@ -20,6 +20,7 @@ mod terrain;
 mod title;
 mod touch;
 mod tuning;
+mod world;
 mod xm;
 
 use assets::{Sfx, Sprites};
@@ -127,7 +128,7 @@ void main() {
 }"#;
 
 enum Screen {
-    /// sel: 0 one player, 1 two players, 2 the level code box
+    /// sel: the menu row (ONE_PLAYER ...)
     Title { sel: usize, t: f32, code: String, bad: f32, start_level: usize },
     /// lvl: index into the levels (0 = level 1)
     Play { game: Game, paused: bool, lvl: usize },
@@ -137,12 +138,27 @@ enum Screen {
     Winner { run: run::Run, t: f32, watched: bool },
     /// after it: join the online hall of fame?
     Publish(hall::Publish),
-    /// the top-10 board; `marks` are the new entries to light up
-    Board { t: f32, marks: Vec<usize> },
+    /// the top-10 board; `marks` are the new entries to light up. `menu`: opened from the start
+    /// menu, else it's the end of a game
+    Board { t: f32, marks: Vec<usize>, menu: bool },
+    /// the online hall of fame
+    World(world::World),
 }
 
+// the start menu, top to bottom
+const ONE_PLAYER: usize = 0;
+const TWO_PLAYERS: usize = 1;
+const LEVEL_CODE: usize = 2;
+const HIGH_SCORES: usize = 3;
+const WORLD_HALL: usize = 4;
+
 fn title_screen() -> Screen {
-    Screen::Title { sel: 0, t: 0.0, code: String::new(), bad: 0.0, start_level: 1 }
+    title_at(ONE_PLAYER, 1)
+}
+
+/// The start menu on row `sel`, with the level a code has unlocked.
+fn title_at(sel: usize, start_level: usize) -> Screen {
+    Screen::Title { sel, t: 0.0, code: String::new(), bad: 0.0, start_level }
 }
 
 /// Starts level `lvl` (0-based) and its recording. `carry`: scores and lives from the level before
@@ -191,10 +207,10 @@ fn after_game(scores: &[(usize, i32)], table: &mut scores::Table, auto_name: Opt
             }
         }
         table.save("hiscores.txt");
-        return Screen::Board { t: 0.0, marks };
+        return Screen::Board { t: 0.0, marks, menu: false };
     }
     while get_char_pressed().is_some() {} // forget keys typed while playing
-    if queue.is_empty() { Screen::Board { t: 0.0, marks: Vec::new() } } else { Screen::Name { queue, name: typed, t: 0.0, marks: Vec::new() } }
+    if queue.is_empty() { Screen::Board { t: 0.0, marks: Vec::new(), menu: false } } else { Screen::Name { queue, name: typed, t: 0.0, marks: Vec::new() } }
 }
 
 /// Is this Ctrl key held as a fire key? Never in the browser: Ctrl with a move key
@@ -600,6 +616,8 @@ async fn main() {
     // the run being played is recorded; `watch`: a recording being played back instead
     let mut rec = replay::Recorder::default();
     let hall = hall::Hall::new(&tuning);
+    let menu_rows = if hall.url.is_empty() { WORLD_HALL } else { WORLD_HALL + 1 };
+    let mut menu_at = (ONE_PLAYER, 1); // where the start menu was left: the row, and the level to start at
     // how this game is being flown (test switches don't make a clean run)
     let test_run = ["TK_PLAY", "TK_START_SECTION", "TK_GALLIUM", "TK_LASER", "TK_LASER_ANGLE"].iter().any(|o| platform::option(o).is_some());
     let mut run = run::Run { skipped: test_run, ..Default::default() };
@@ -707,6 +725,10 @@ async fn main() {
             }
         }
 
+        // a click on a menu or its buttons (on a phone every tap is also a mouse click)
+        let click = (is_mouse_button_pressed(MouseButton::Left) && !tc.enabled).then_some(mouse_art);
+        let on_buttons: Vec<Vec2> = tc.taps.iter().copied().chain(click).collect();
+
         // ---------- update ----------
         let mut next: Option<Screen> = None;
         match &mut screen {
@@ -719,13 +741,15 @@ async fn main() {
                     *sel = sel.saturating_sub(1);
                 }
                 if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) || is_key_pressed(KeyCode::Tab) {
-                    *sel = (*sel + 1).min(2);
+                    *sel = (*sel + 1).min(menu_rows - 1);
                 }
                 // touch: tap a menu row; the level code box opens a number pad
                 let mut pad_digit: Option<u8> = None;
                 let mut pad_del = false;
                 let mut touch_start = false;
                 let mut quit_tap = false;
+                let mut open = false; // a tap or click on the high scores or the hall
+                let touch_only = tc.enabled && !tc.keyboard_seen;
                 if numpad {
                     if !tc.taps.is_empty() {
                         for pd in touch::number_pads() {
@@ -743,24 +767,32 @@ async fn main() {
                     if touch::QUIT.hit(tap) {
                         quit_tap = true;
                     } else if touch::FIRE.hit(tap) {
-                        if *sel == 2 {
-                            *sel = 0;
+                        if *sel >= LEVEL_CODE {
+                            *sel = ONE_PLAYER;
                         }
                         touch_start = true;
                     } else {
-                        match title_row(tap) {
-                            Some(2) => {
-                                *sel = 2;
+                        match title_row(tap, menu_rows, touch_only) {
+                            Some(LEVEL_CODE) => {
+                                *sel = LEVEL_CODE;
                                 numpad = true;
                                 code.clear();
                             }
-                            Some(1) if !tc.keyboard_seen => {} // 2 players needs a keyboard or controller
-                            Some(r) => *sel = r,
+                            Some(TWO_PLAYERS) if !tc.keyboard_seen => {} // needs a keyboard or controller
+                            Some(r) => {
+                                *sel = r;
+                                open = r >= HIGH_SCORES;
+                            }
                             None => {}
                         }
                     }
                 }
-                if *sel == 2 {
+                // the mouse: a click on a row picks it, and starts the game or opens the board
+                let row = click.and_then(|p| title_row(p, menu_rows, false));
+                if let Some(r) = row {
+                    *sel = r;
+                }
+                if *sel == LEVEL_CODE {
                     // the level code box: type 4 digits
                     let digits = [
                         (KeyCode::Key0, KeyCode::Kp0), (KeyCode::Key1, KeyCode::Kp1), (KeyCode::Key2, KeyCode::Kp2), (KeyCode::Key3, KeyCode::Kp3),
@@ -781,7 +813,7 @@ async fn main() {
                         match game::LEVEL_CODES.iter().find(|c| c.1 == code.as_str()) {
                             Some(&(l, _)) => {
                                 *start_level = l;
-                                *sel = 0;
+                                *sel = ONE_PLAYER;
                                 sfx.play("extra-life", 0.7);
                             }
                             None => {
@@ -794,23 +826,28 @@ async fn main() {
                     }
                 } else {
                     if is_key_pressed(KeyCode::Key1) {
-                        *sel = 0;
+                        *sel = ONE_PLAYER;
                     }
                     if is_key_pressed(KeyCode::Key2) {
-                        *sel = 1;
+                        *sel = TWO_PLAYERS;
                     }
-                    // (on a phone every tap is also a mouse click, so touch has its own rows)
                     let start = [KeyCode::Space, KeyCode::Enter, KeyCode::Z, KeyCode::F, KeyCode::Key1, KeyCode::Key2, KeyCode::KpEnter]
                         .iter()
                         .any(|&k| is_key_pressed(k))
                         || rctrl_pressed()
-                        || (is_mouse_button_pressed(MouseButton::Left) && !tc.enabled)
-                        || touch_start;
-                    if start && *t > 0.4 {
+                        || click.is_some()
+                        || touch_start
+                        || open;
+                    if start && *t > 0.4 && *sel >= HIGH_SCORES {
+                        sfx.play("checkpoint", 0.5);
+                        // (a phone has buttons for these, no row to go back to)
+                        menu_at = (if touch_only { ONE_PLAYER } else { *sel }, *start_level);
+                        next = Some(if *sel == HIGH_SCORES { Screen::Board { t: 0.0, marks: Vec::new(), menu: true } } else { Screen::World(world::World::open(&hall)) });
+                    } else if start && *t > 0.4 {
                         sfx.play("checkpoint", 0.7);
                         music.level = *start_level;
                         run = run::Run { code: *start_level > 1, skipped: test_run, ..Default::default() };
-                        next = Some(start_game(&cfg, &levels, &mut rec, *start_level - 1, *sel == 1, hiscore, None));
+                        next = Some(start_game(&cfg, &levels, &mut rec, *start_level - 1, *sel == TWO_PLAYERS, hiscore, None));
                     }
                 }
                 // Esc quits from the title (a browser tab has nothing to quit to)
@@ -823,7 +860,7 @@ async fn main() {
                 if back || quit_tap {
                     if numpad {
                         numpad = false;
-                        *sel = 0;
+                        *sel = ONE_PLAYER;
                     } else if cfg!(target_os = "android") {
                         // Back or QUIT on the title leaves the game
                         table.save("hiscores.txt");
@@ -866,7 +903,7 @@ async fn main() {
                         if tc.enabled {
                             macroquad::miniquad::window::show_keyboard(false);
                         }
-                        next = Some(Screen::Board { t: 0.0, marks: marks.clone() });
+                        next = Some(Screen::Board { t: 0.0, marks: marks.clone(), menu: false });
                     }
                 }
             }
@@ -909,14 +946,35 @@ async fn main() {
                     next = Some(after_game(&p.run.scores, &mut table, auto_name(&tc), p.names[0].clone()));
                 }
             }
-            Screen::Board { t, .. } => {
+            Screen::Board { t, menu, .. } => {
                 *t += dt;
                 title_cam += 45.0 * dt;
+                let to_hall = !hall.url.is_empty() && (is_key_pressed(KeyCode::H) || board_hall_pad(false).hit(&on_buttons));
                 let skip = [KeyCode::Space, KeyCode::Enter, KeyCode::Escape, KeyCode::KpEnter].iter().any(|&k| is_key_pressed(k)) || rctrl_pressed()
                     || !tc.taps.is_empty()
                     || back;
-                if *t > 12.0 || (skip && *t > 1.0) {
-                    next = Some(title_screen());
+                // (at the end of a game, keys still held from playing don't skip it)
+                let wait = if *menu { 0.2 } else { 1.0 };
+                if to_hall && *t > wait {
+                    if !*menu {
+                        menu_at = (if tc.keyboard_seen { WORLD_HALL } else { ONE_PLAYER }, 1);
+                    }
+                    sfx.play("checkpoint", 0.5);
+                    next = Some(Screen::World(world::World::open(&hall)));
+                } else if (*t > 12.0 && !*menu) || (skip && *t > wait) {
+                    next = Some(if *menu { title_at(menu_at.0, menu_at.1) } else { title_screen() });
+                }
+            }
+            Screen::World(w) => {
+                title_cam += 45.0 * dt;
+                let press = world::Press {
+                    taps: on_buttons,
+                    finger: touches().first().map(|f| to_art(f.position).y),
+                    enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) || is_key_pressed(KeyCode::Space) || rctrl_pressed(),
+                    back: is_key_pressed(KeyCode::Escape) || back,
+                };
+                if w.update(&hall, press, dt) {
+                    next = Some(title_at(menu_at.0, menu_at.1));
                 }
             }
             Screen::Play { game, paused, lvl } if watch.is_some() => {
@@ -1151,7 +1209,7 @@ async fn main() {
         terrain.draw_land_at(cam_snap, cam_y);
         match &screen {
             Screen::Play { game, .. } => game.draw_world(level, &sprites, &glow, &add),
-            Screen::Name { .. } | Screen::Board { .. } | Screen::Winner { .. } | Screen::Publish(_) => {}
+            Screen::Name { .. } | Screen::Board { .. } | Screen::Winner { .. } | Screen::Publish(_) | Screen::World(_) => {}
             Screen::Title { t, .. } => {
                 // fill under the lifted land, then the two KX-2s at work
                 // deep ground under the lifted land, darkening downwards
@@ -1217,10 +1275,11 @@ async fn main() {
                 }
             }
             Screen::Title { sel, t, code, bad, start_level } => {
-                draw_title(*sel, *t, hiscore, &sprites, &logo, mouse_mode, crt_on, code, *bad, *start_level, &tc);
+                draw_title(*sel, menu_rows, *t, hiscore, &sprites, &logo, mouse_mode, crt_on, code, *bad, *start_level, &tc);
                 if notice.1 > 0.0 {
                     notice.1 -= dt;
-                    draw_text_px_centered(&notice.0, SCREEN_W / 2.0, 252.0, 2.0, Color::new(1.0, 0.5, 0.4, 1.0), Some(BLACK));
+                    draw_rectangle(SCREEN_W / 2.0 - 240.0, 266.0, 480.0, 20.0, Color::new(0.02, 0.02, 0.08, 1.0));
+                    draw_text_px_centered(&notice.0, SCREEN_W / 2.0, 271.0, 2.0, Color::new(1.0, 0.5, 0.4, 1.0), Some(BLACK));
                 }
                 if tc.enabled && !numpad {
                     draw_touch_buttons(*t); // on top of the key boxes
@@ -1248,7 +1307,13 @@ async fn main() {
             }
             Screen::Winner { run, t, watched } => run::draw_winner(run, &sprites, cfg.scale, *t, *watched),
             Screen::Publish(p) => p.draw(tc.enabled && !tc.keyboard_seen, clock),
-            Screen::Board { t, marks } => draw_board(&table, marks, *t),
+            Screen::Board { t, marks, menu } => {
+                draw_board(&table, marks, *t, *menu);
+                if !hall.url.is_empty() {
+                    board_hall_pad(!tc.enabled || tc.keyboard_seen).draw(hud::GALLIUM[0]);
+                }
+            }
+            Screen::World(w) => w.draw(&hall, tc.enabled && !tc.keyboard_seen, clock),
         }
 
         // ---------- present ----------
@@ -1317,11 +1382,35 @@ fn owner_from_device_name(device: &str) -> String {
     if name.is_empty() { "PILOT".to_string() } else { name }
 }
 
-/// The title menu rows (art px): which row a tap is on, if any.
-const TITLE_ROWS: [f32; 3] = [172.0, 198.0, 224.0];
-fn title_row(p: Vec2) -> Option<usize> {
+/// The title menu rows (art px). `touch_only`: a phone, where the last two are buttons
+/// below the help instead, big enough for a thumb.
+fn title_rows(touch_only: bool) -> [f32; 5] {
+    if touch_only { [172.0, 198.0, 224.0, 0.0, 0.0] } else { [160.0, 182.0, 204.0, 226.0, 248.0] }
+}
+
+const TITLE_ITEMS: [&str; 5] = ["1 PLAYER", "2 PLAYERS", "LEVEL CODE", "HIGH SCORES", "WORLD HALL OF FAME"];
+
+/// The high scores and the hall on a phone's start screen.
+fn title_pad(row: usize) -> touch::Pad {
+    touch::Pad::new(SCREEN_W / 2.0 - 290.0 + (row - HIGH_SCORES) as f32 * 250.0, 384.0, 240.0, 48.0, TITLE_ITEMS[row])
+}
+
+/// Which of the `rows` menu rows a tap or click is on, if any.
+fn title_row(p: Vec2, rows: usize, touch_only: bool) -> Option<usize> {
     let cx = SCREEN_W / 2.0;
-    TITLE_ROWS.iter().position(|&y| p.x > cx - 140.0 && p.x < cx + 140.0 && p.y > y - 6.0 && p.y < y + 21.0)
+    let ys = title_rows(touch_only);
+    (0..rows).find(|&i| {
+        if touch_only && i >= HIGH_SCORES {
+            return title_pad(i).hit(&[p]);
+        }
+        let above = if touch_only { 6.0 } else { 4.0 };
+        p.x > cx - 140.0 && p.x < cx + 140.0 && p.y > ys[i] - above && p.y < ys[i] - above + ys[1] - ys[0]
+    })
+}
+
+/// From the high scores to the world hall of fame.
+fn board_hall_pad(keys: bool) -> touch::Pad {
+    touch::Pad::new(SCREEN_W / 2.0 - 130.0, 452.0, 260.0, 32.0, if keys { "H: WORLD HALL OF FAME" } else { "WORLD HALL OF FAME" })
 }
 
 /// The OK button under the name box (touch).
@@ -1336,7 +1425,7 @@ struct Logo {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse_mode: bool, crt_on: bool, code: &str, bad: f32, start_level: usize, tc: &touch::Touch) {
+fn draw_title(sel: usize, rows: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse_mode: bool, crt_on: bool, code: &str, bad: f32, start_level: usize, tc: &touch::Touch) {
     // a phone with no keyboard or controller: touch help instead of the key boxes, 1 player only
     let touch_only = tc.enabled && !tc.keyboard_seen;
     let cx = SCREEN_W / 2.0;
@@ -1359,11 +1448,15 @@ fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse
     }
     draw_text_px_centered("TANDEM ROTOR ASSAULT", cx, 135.0, 2.0, Color::new(1.0, 0.82, 0.3, 1.0), Some(Color::new(0.1, 0.03, 0.1, 1.0)));
     // menu with a torpedo cursor
-    let rows_y = TITLE_ROWS;
-    for (i, item) in ["1 PLAYER", "2 PLAYERS", "LEVEL CODE"].iter().enumerate() {
+    let rows_y = title_rows(touch_only);
+    for (i, item) in TITLE_ITEMS.iter().enumerate().take(rows) {
+        if touch_only && i >= HIGH_SCORES {
+            title_pad(i).draw(Color::new(0.6, 0.7, 1.0, 1.0));
+            continue;
+        }
         let y = rows_y[i];
         let c = if i == sel { WHITE } else { Color::new(0.6, 0.6, 0.75, 1.0) };
-        if i == 1 && touch_only {
+        if i == TWO_PLAYERS && touch_only {
             // greyed out until a keyboard or controller is used
             draw_text_px(item, cx - 90.0, y, 3.0, Color::new(0.35, 0.35, 0.45, 1.0), shadow);
             draw_text_px("KEYBOARD OR PAD", cx + 104.0, y + 4.0, 2.0, Color::new(0.5, 0.5, 0.62, 1.0), shadow);
@@ -1377,27 +1470,27 @@ fn draw_title(sel: usize, t: f32, hiscore: i32, sp: &Sprites, logo: &Logo, mouse
     // the code box: four digit cells
     for k in 0..4 {
         let x = cx + 46.0 + k as f32 * 20.0;
-        let y = rows_y[2] - 2.0;
-        let edge = if sel == 2 { Color::new(1.0, 0.9, 0.5, 1.0) } else { Color::new(0.45, 0.45, 0.6, 1.0) };
+        let y = rows_y[LEVEL_CODE] - 2.0;
+        let edge = if sel == LEVEL_CODE { Color::new(1.0, 0.9, 0.5, 1.0) } else { Color::new(0.45, 0.45, 0.6, 1.0) };
         draw_rectangle(x, y, 16.0, 19.0, Color::new(0.06, 0.05, 0.14, 0.95));
         draw_rectangle_lines(x, y, 16.0, 19.0, 1.0, edge);
         if let Some(ch) = code.chars().nth(k) {
             draw_text_px_centered(&ch.to_string(), x + 8.5, y + 3.0, 3.0, WHITE, None);
-        } else if sel == 2 && k == code.len() && ((t * 3.0) as i32) % 2 == 0 {
+        } else if sel == LEVEL_CODE && k == code.len() && ((t * 3.0) as i32) % 2 == 0 {
             draw_rectangle(x + 4.0, y + 15.0, 8.0, 2.0, WHITE);
         }
     }
-    let msg_y = 250.0;
+    // one line under the menu: about the level code, else PRESS FIRE
+    let msg_y = 272.0;
     if bad > 0.0 {
         draw_text_px_centered("WRONG CODE", cx, msg_y, 2.0, Color::new(1.0, 0.35, 0.4, 1.0), shadow);
-    } else if start_level > 1 {
-        draw_text_px_centered(&format!("CODE OK  STARTS AT LEVEL {start_level}"), cx, msg_y, 2.0, Color::new(0.4, 1.0, 0.5, 1.0), shadow);
-    } else if sel == 2 {
+    } else if start_level > 1 && sel < LEVEL_CODE {
+        draw_text_px_centered(&format!("CODE OK  PRESS FIRE TO START AT LEVEL {start_level}"), cx, msg_y, 2.0, Color::new(0.4, 1.0, 0.5, 1.0), shadow);
+    } else if sel == LEVEL_CODE {
         let ask = if tc.enabled && !tc.keyboard_seen { "TAP IN THE 4 DIGIT CODE" } else { "TYPE THE 4 DIGIT CODE" };
         draw_text_px_centered(ask, cx, msg_y, 2.0, Color::new(0.8, 0.85, 1.0, 1.0), shadow);
-    }
-    if ((t * 2.0) as i32) % 2 == 0 && sel != 2 {
-        draw_text_px_centered("PRESS FIRE", cx, 272.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
+    } else if ((t * 2.0) as i32) % 2 == 0 {
+        draw_text_px_centered("PRESS FIRE", cx, msg_y, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
     }
     if touch_only {
         draw_touch_help(t, tc.mode);
@@ -1492,7 +1585,7 @@ fn draw_name_entry(who: (usize, i32), name: &str, t: f32, clock: f32) {
     let _ = t;
 }
 
-fn draw_board(table: &scores::Table, marks: &[usize], t: f32) {
+fn draw_board(table: &scores::Table, marks: &[usize], t: f32, menu: bool) {
     let cx = SCREEN_W / 2.0;
     let sh = Some(Color::new(0.05, 0.03, 0.12, 1.0));
     draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color::new(0.02, 0.01, 0.06, 0.55));
@@ -1506,8 +1599,8 @@ fn draw_board(table: &scores::Table, marks: &[usize], t: f32) {
         let sc = format!("{:07}", score);
         draw_text_px(&sc, cx + 230.0 - pixel::text_width(&sc, 3.0), y, 3.0, c, sh);
     }
-    if t > 1.0 && ((t * 2.0) as i32) % 2 == 0 {
-        draw_text_px_centered("PRESS FIRE", cx, 490.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
+    if (menu || t > 1.0) && ((t * 2.0) as i32) % 2 == 0 {
+        draw_text_px_centered("PRESS FIRE", cx, 500.0, 2.0, Color::new(1.0, 1.0, 0.6, 1.0), None);
     }
 }
 

@@ -124,18 +124,35 @@
     // ---------------------------------------------------------------- hall of fame
 
     let hall_answer = null; // { status, text }, once it's there
+    let hall_asked = 0; // counts the requests: only the last one's answer matters
 
     function text_at(ptr, len) {
         return new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, ptr, len));
     }
 
-    function hall_send(url_ptr, url_len, file_ptr, file_len) {
-        const body = new Uint8Array(wasm_memory.buffer, file_ptr, file_len).slice();
+    function hall_request(url, options, secs) {
+        const mine = ++hall_asked;
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), secs * 1000);
         hall_answer = null;
-        fetch(text_at(url_ptr, url_len), { method: "POST", body })
+        fetch(url, { ...options, signal: stop.signal })
             .then(async (r) => ({ status: r.status, text: await r.text() }))
             .catch(() => ({ status: 0, text: "" }))
-            .then((answer) => { hall_answer = answer; });
+            .then((answer) => {
+                clearTimeout(timer);
+                if (mine == hall_asked) {
+                    hall_answer = answer;
+                }
+            });
+    }
+
+    function hall_send(url_ptr, url_len, file_ptr, file_len, secs) {
+        const body = new Uint8Array(wasm_memory.buffer, file_ptr, file_len).slice();
+        hall_request(text_at(url_ptr, url_len), { method: "POST", body }, secs);
+    }
+
+    function hall_get(url_ptr, url_len, secs) {
+        hall_request(text_at(url_ptr, url_len), {}, secs);
     }
 
     function hall_poll(status_ptr, out_ptr, cap) {
@@ -229,6 +246,7 @@
         tk_store_set: store_set,
         tk_ready: ready,
         tk_hall_send: hall_send,
+        tk_hall_get: hall_get,
         tk_hall_poll: hall_poll,
         tk_open: open_page,
     });

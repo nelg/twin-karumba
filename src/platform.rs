@@ -31,8 +31,10 @@ pub mod js {
         pub fn tk_audio_queued() -> f32;
         /// Queues interleaved stereo f32 samples at 44.1 kHz.
         pub fn tk_audio_push(samples: *const f32, len: usize);
-        /// Sends a run to the hall of fame: address, then the recording.
-        pub fn tk_hall_send(url: *const u8, url_len: usize, file: *const u8, file_len: usize);
+        /// Sends a run to the hall of fame: address, then the recording. Gives up after `secs`.
+        pub fn tk_hall_send(url: *const u8, url_len: usize, file: *const u8, file_len: usize, secs: u32);
+        /// Asks the hall for what's at an address. Gives up after `secs`.
+        pub fn tk_hall_get(url: *const u8, url_len: usize, secs: u32);
         /// The answer (status 0: not reached). Returns its length, or -1 while it isn't there.
         pub fn tk_hall_poll(status: *mut u32, out: *mut u8, cap: usize) -> i32;
         /// Opens a web page in a new tab.

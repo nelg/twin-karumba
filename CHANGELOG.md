@@ -30,6 +30,9 @@
 - **Online hall of fame** for everyone who makes it to the end. After the winner screen you
   can publish your run with your name, medal, score, time and platform. On the website you can
   add your country, a social name and a link to your video, and share your medal.
+- **High scores and the world hall of fame on the start menu.** Both are shown in the game, and
+  the high score board opens the hall too. The game goes online only when you open the hall.
+  If that fails or takes more than 5 seconds, you get the web address and a QR code instead.
 - **Watch any run.** Runs are recorded as they are played (the controls, not video), and play
   back in the browser. The game keeps your highest scoring run of each level, also after
   an update, so a game finished with level codes can join the hall and be watched too.

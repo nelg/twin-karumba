@@ -9,7 +9,7 @@ use crate::level::{SCREEN_H, SCREEN_W};
 use crate::pixel::{draw_text_px, draw_text_px_centered, text_width};
 use macroquad::prelude::*;
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Run {
     /// started from a level code
     pub code: bool,

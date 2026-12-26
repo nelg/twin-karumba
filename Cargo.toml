@@ -25,6 +25,8 @@ libm = "0.2"
 miniz_oxide = { version = "0.8", features = ["with-alloc"] }
 # the recordings of finished levels, in save files (src/history.rs)
 base64 = "0.22"
+# the QR code to the hall of fame's page (src/world.rs)
+qrcodegen = "1.8"
 
 # Linux sound output: PulseAudio or ALSA, opened at run time (see src/audio.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
