@@ -21,7 +21,7 @@ pub struct Placed {
 /// A question to the hall, on its way.
 pub struct Request {
     #[cfg(not(target_arch = "wasm32"))]
-    answer: std::sync::mpsc::Receiver<(u16, String)>,
+    answer: std::sync::mpsc::Receiver<(u16, Vec<u8>)>,
     /// room for the answer
     #[cfg(target_arch = "wasm32")]
     room: Vec<u8>,
@@ -53,9 +53,9 @@ impl Request {
                 None => agent.get(&address).call(),
             };
             // (an answer that stops halfway counts as not reached)
-            let result = asked.and_then(|mut r| Ok((r.status().as_u16(), r.body_mut().read_to_string()?))).unwrap_or_else(|e| {
+            let result = asked.and_then(|mut r| Ok((r.status().as_u16(), r.body_mut().read_to_vec()?))).unwrap_or_else(|e| {
                 crate::platform::log(&format!("hall of fame: {e}"));
-                (0, String::new())
+                (0, Vec::new())
             });
             let _ = tx.send(result);
         });
@@ -65,7 +65,7 @@ impl Request {
     #[cfg(target_arch = "wasm32")]
     fn start(address: String, file: Option<Vec<u8>>, secs: u64) -> Request {
         use crate::platform::js;
-        let room = if file.is_some() { 2000 } else { 1 << 20 };
+        let room = if file.is_some() { 2000 } else { 2 << 20 }; // a recording is 1.5 MB at most
         unsafe {
             match file {
                 Some(file) => js::tk_hall_send(address.as_ptr(), address.len(), file.as_ptr(), file.len(), secs as u32),
@@ -75,15 +75,15 @@ impl Request {
         Request { room: vec![0; room] }
     }
 
-    /// The hall's answer once it's there: the HTTP status (0: not reached) and the text.
-    pub fn poll(&mut self) -> Option<(u16, String)> {
+    /// The hall's answer once it's there: the HTTP status (0: not reached) and what it sent.
+    pub fn poll(&mut self) -> Option<(u16, Vec<u8>)> {
         #[cfg(not(target_arch = "wasm32"))]
         return self.answer.try_recv().ok();
         #[cfg(target_arch = "wasm32")]
         {
             let mut status = 0u32;
             let n = unsafe { crate::platform::js::tk_hall_poll(&mut status, self.room.as_mut_ptr(), self.room.len()) };
-            (n >= 0).then(|| (status as u16, String::from_utf8_lossy(&self.room[..n as usize]).into_owned()))
+            (n >= 0).then(|| (status as u16, self.room[..n as usize].to_vec()))
         }
     }
 }
@@ -232,9 +232,9 @@ impl Publish {
                 }
             }
             Step::Sending(up) => {
-                if let Some((status, text)) = up.poll() {
+                if let Some((status, answer)) = up.poll() {
                     self.t = 0.0;
-                    self.step = match read_answer(status, &text) {
+                    self.step = match read_answer(status, &String::from_utf8_lossy(&answer)) {
                         Ok(p) => {
                             crate::platform::log(&format!("hall of fame: run {}", p.id));
                             Step::Placed(p)

@@ -623,6 +623,7 @@ async fn main() {
     let mut run = run::Run { skipped: test_run, ..Default::default() };
     let mut acts = 0u8; // what happens before the next frame (replay::LAUNCH ...)
     let mut watch: Option<Watch> = None;
+    let mut hall_left: Option<world::World> = None; // the hall, while a run from it plays
     let mut notice = (String::new(), 0.0f32); // a message on the title, and how long it stays
     let shake_rng = rand::RandGenerator::new(); // not the game's own random numbers
     let mut show = title::Show::new();
@@ -973,8 +974,20 @@ async fn main() {
                     enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) || is_key_pressed(KeyCode::Space) || rctrl_pressed(),
                     back: is_key_pressed(KeyCode::Escape) || back,
                 };
-                if w.update(&hall, press, dt) {
-                    next = Some(title_at(menu_at.0, menu_at.1));
+                match w.update(&hall, press, dt) {
+                    world::Next::Stay => {}
+                    world::Next::Leave => next = Some(title_at(menu_at.0, menu_at.1)),
+                    world::Next::Watch(file, flown) => match watch_file(&file, &cfg, &levels) {
+                        Ok((opened, s)) => {
+                            if let Screen::Play { lvl, .. } = &s {
+                                music.level = *lvl + 1;
+                            }
+                            run = flown;
+                            watch = Some(opened);
+                            next = Some(s);
+                        }
+                        Err(e) => w.resume(format!("{e}. WATCH IT ON ITS WEB PAGE")),
+                    },
                 }
             }
             Screen::Play { game, paused, lvl } if watch.is_some() => {
@@ -982,6 +995,17 @@ async fn main() {
                 let w = watch.as_mut().expect("checked above");
                 if is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Pause) || tc.pause_tap {
                     *paused = !*paused;
+                }
+                let (mut stop, taps) = (is_key_pressed(KeyCode::Escape) || back, &tc.taps);
+                if *paused && tc.enabled && !tc.pause_tap && !taps.is_empty() {
+                    let pads = touch::pause_pads(music_on, crt_on);
+                    *paused = !pads[0].hit(taps);
+                    if pads[1].hit(taps) {
+                        music_on = !music_on;
+                        sfx.audio.set_master(if music_on { 1.0 } else { 0.0 });
+                    }
+                    crt_on ^= pads[2].hit(taps);
+                    stop |= pads[3].hit(taps);
                 }
                 let quick = is_key_down(KeyCode::Right) || is_key_down(KeyCode::D) || !touches().is_empty();
                 if !*paused {
@@ -1006,7 +1030,7 @@ async fn main() {
                     }
                 }
                 game.play_sounds(&mut sfx);
-                if is_key_pressed(KeyCode::Escape) || back {
+                if stop {
                     next = Some(title_screen());
                 }
             }
@@ -1147,14 +1171,23 @@ async fn main() {
                 }
             }
         }
-        if let Some(n) = next {
+        if let Some(mut n) = next {
             numpad = false;
-            if matches!(n, Screen::Title { .. } | Screen::Winner { .. }) {
+            // a run from the hall is over: back to the hall
+            if matches!(n, Screen::Title { .. }) {
+                if let Some(mut w) = hall_left.take() {
+                    w.resume(String::new());
+                    n = Screen::World(w);
+                }
+            }
+            if matches!(n, Screen::Title { .. } | Screen::Winner { .. } | Screen::World(_)) {
                 watch = None;
                 music.title(&sfx.audio);
                 music.level = 1;
             }
-            screen = n;
+            if let Screen::World(w) = std::mem::replace(&mut screen, n) {
+                hall_left = watch.is_some().then_some(w);
+            }
             acts = 0;
         }
         let lvl = match &screen {
@@ -1248,7 +1281,8 @@ async fn main() {
                     run::draw_medal_help(296.0, t);
                 }
                 if watch.is_some() {
-                    draw_text_px_centered("RECORDING    HOLD RIGHT: FASTER    P: PAUSE    ESC: STOP", SCREEN_W / 2.0, SCREEN_H - 14.0, 1.0, Color::new(1.0, 1.0, 0.7, 0.8), Some(BLACK));
+                    let how = if tc.enabled && !tc.keyboard_seen { "RECORDING    HOLD A FINGER DOWN: FASTER    PAUSE TO STOP" } else { "RECORDING    HOLD RIGHT: FASTER    P: PAUSE    ESC: STOP" };
+                    draw_text_px_centered(how, SCREEN_W / 2.0, SCREEN_H - 14.0, 1.0, Color::new(1.0, 1.0, 0.7, 0.8), Some(BLACK));
                 }
                 if !*paused && matches!(game.phase, Phase::Playing) {
                     tc.draw(clock, game.midge);
@@ -1260,7 +1294,7 @@ async fn main() {
                         for pd in touch::pause_pads(music_on, crt_on) {
                             pd.draw(Color::new(0.6, 0.7, 1.0, 1.0));
                         }
-                        let secs = touch::section_pads(game.sections.len());
+                        let secs = touch::section_pads(if watch.is_some() { 0 } else { game.sections.len() });
                         if !secs.is_empty() {
                             draw_text_px_centered("SKIP TO SECTION (BETA)", SCREEN_W / 2.0, 476.0, 2.0, Color::new(1.0, 0.85, 0.4, 1.0), Some(BLACK));
                         }

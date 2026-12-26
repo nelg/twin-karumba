@@ -1,5 +1,14 @@
 # Changes
 
+## v0.5.1: Watch the hall of fame
+
+- **Watch runs in the game.** Pick anyone in the world hall of fame and press fire (or tap
+  WATCH): the game fetches the recording and plays it. Hold right, or a finger, to speed it up.
+  When it ends you're back in the hall. O opens the run's web page.
+- A run from a version with other levels or rules can't play in your copy. The game says so, and
+  its web page still plays it.
+- While watching with touch, the pause menu works, and no longer offers to skip sections.
+
 ## v0.5.0: Level 5, the Gallium Run
 
 - **The last level.** You broke the enemy line, and now it has to hold. Carry five canisters

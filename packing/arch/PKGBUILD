@@ -5,7 +5,7 @@
 #     makepkg -si
 
 pkgname=twin-karumba
-pkgver=0.5.0
+pkgver=0.5.1
 pkgrel=1
 pkgdesc="Side-scrolling arcade shooter with a twin-rotor heli gunship, for 1 or 2 players"
 arch=('x86_64')
