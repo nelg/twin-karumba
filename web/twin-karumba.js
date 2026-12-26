@@ -123,7 +123,7 @@
 
     // ---------------------------------------------------------------- hall of fame
 
-    let hall_answer = null; // { status, text }, once it's there
+    let hall_answer = null; // { status, bytes }, once it's there
     let hall_asked = 0; // counts the requests: only the last one's answer matters
 
     function text_at(ptr, len) {
@@ -136,8 +136,8 @@
         const timer = setTimeout(() => stop.abort(), secs * 1000);
         hall_answer = null;
         fetch(url, { ...options, signal: stop.signal })
-            .then(async (r) => ({ status: r.status, text: await r.text() }))
-            .catch(() => ({ status: 0, text: "" }))
+            .then(async (r) => ({ status: r.status, bytes: new Uint8Array(await r.arrayBuffer()) }))
+            .catch(() => ({ status: 0, bytes: new Uint8Array(0) }))
             .then((answer) => {
                 clearTimeout(timer);
                 if (mine == hall_asked) {
@@ -159,7 +159,7 @@
         if (!hall_answer) {
             return -1;
         }
-        const bytes = new TextEncoder().encode(hall_answer.text).subarray(0, cap);
+        const bytes = hall_answer.bytes.subarray(0, cap);
         new Uint32Array(wasm_memory.buffer, status_ptr, 1)[0] = hall_answer.status;
         new Uint8Array(wasm_memory.buffer, out_ptr, cap).set(bytes);
         hall_answer = null;
