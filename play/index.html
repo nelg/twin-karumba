@@ -43,13 +43,13 @@
     // in strict mode: declaring it here keeps the console clean
     var register_plugin;
 </script>
-<script src="mq_js_bundle.js?v=0.5.0"></script>
-<script src="twin-karumba.js?v=0.5.0"></script>
+<script src="mq_js_bundle.js?v=0.5.1"></script>
+<script src="twin-karumba.js?v=0.5.1"></script>
 <script>
     if (typeof WebAssembly != "object" || !document.createElement("canvas").getContext("webgl")) {
         document.querySelector("#loading").textContent = "THIS BROWSER CAN'T RUN THE GAME (IT NEEDS WEBASSEMBLY AND WEBGL)";
     } else {
-        load("twin-karumba.wasm?v=0.5.0");
+        load("twin-karumba.wasm?v=0.5.1");
     }
 </script>
 </body>
