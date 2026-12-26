@@ -121,6 +121,58 @@
         } catch (e) { }
     }
 
+    // ---------------------------------------------------------------- hall of fame
+
+    let hall_answer = null; // { status, text }, once it's there
+    let hall_asked = 0; // counts the requests: only the last one's answer matters
+
+    function text_at(ptr, len) {
+        return new TextDecoder().decode(new Uint8Array(wasm_memory.buffer, ptr, len));
+    }
+
+    function hall_request(url, options, secs) {
+        const mine = ++hall_asked;
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), secs * 1000);
+        hall_answer = null;
+        fetch(url, { ...options, signal: stop.signal })
+            .then(async (r) => ({ status: r.status, text: await r.text() }))
+            .catch(() => ({ status: 0, text: "" }))
+            .then((answer) => {
+                clearTimeout(timer);
+                if (mine == hall_asked) {
+                    hall_answer = answer;
+                }
+            });
+    }
+
+    function hall_send(url_ptr, url_len, file_ptr, file_len, secs) {
+        const body = new Uint8Array(wasm_memory.buffer, file_ptr, file_len).slice();
+        hall_request(text_at(url_ptr, url_len), { method: "POST", body }, secs);
+    }
+
+    function hall_get(url_ptr, url_len, secs) {
+        hall_request(text_at(url_ptr, url_len), {}, secs);
+    }
+
+    function hall_poll(status_ptr, out_ptr, cap) {
+        if (!hall_answer) {
+            return -1;
+        }
+        const bytes = new TextEncoder().encode(hall_answer.text).subarray(0, cap);
+        new Uint32Array(wasm_memory.buffer, status_ptr, 1)[0] = hall_answer.status;
+        new Uint8Array(wasm_memory.buffer, out_ptr, cap).set(bytes);
+        hall_answer = null;
+        return bytes.length;
+    }
+
+    function open_page(url_ptr, url_len) {
+        const url = text_at(url_ptr, url_len);
+        if (url.startsWith("https://")) {
+            window.open(url, "_blank", "noopener");
+        }
+    }
+
     // ---------------------------------------------------------------- input
 
     function modifiers(event) {
@@ -143,6 +195,11 @@
         const browser_key = event.ctrlKey || event.metaKey || ["F5", "F11", "F12"].includes(event.code);
         if (!browser_key) {
             event.preventDefault();
+            // that also stops the browser's keypress event, so typed letters (names on the
+            // high score board) are passed on here. The loader does space, ' and / itself.
+            if (wasm_exports && event.key.length == 1 && !" '/".includes(event.key)) {
+                wasm_exports.key_press(event.key.codePointAt(0));
+            }
         }
         // macroquad's loader sends the wrong code for the / key, so send the right one
         if (event.code == "Slash" && wasm_exports) {
@@ -188,5 +245,9 @@
         tk_store_get: store_get,
         tk_store_set: store_set,
         tk_ready: ready,
+        tk_hall_send: hall_send,
+        tk_hall_get: hall_get,
+        tk_hall_poll: hall_poll,
+        tk_open: open_page,
     });
 })();
