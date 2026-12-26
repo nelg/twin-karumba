@@ -1,5 +1,43 @@
 # Changes
 
+## v0.5.0: Level 5, the Gallium Run
+
+- **The last level.** You broke the enemy line, and now it has to hold. Carry five canisters
+  of gallium to five forward bases and lower one onto each base's pad with the crane. The
+  base's shield goes up, and your tank and shield are filled.
+- 5 stages of technical flying with fewer enemies: rock gates and a winding canyon, ice
+  caves with falling icicles, a lava tunnel full of crushers, a deep well with a laser
+  gallery at the bottom, and Fort Karumba, which the enemy has taken. Clear its aircraft out
+  before you land the last canister.
+- You start with bullets, and so does each new ship, with a full shield. Shoot enemies for a
+  laser: half of what they drop is one until you have it. It points straight ahead again.
+- Dropped shields, lasers, lives and fuel keep clear of the land and roofs, so you can fetch
+  them without crashing. An extra life in a deep cave no longer appears off the screen.
+- **Diagonals and wells** (levels 3 and 5): the view starts down or up a slope only when the
+  land under your ship does, and in a well it waits until there is no floor below you (or roof
+  above you). On a diagonal, push forward and down (or up) to start a dive (or climb): it goes
+  on when you let go, up and down move you within it, and pulling back ends it.
+- Fixed: the Midge could shoot up into the roof when it landed for a crate in a low tunnel.
+- Fixed: with its nose tilted, the Midge's bolts now leave its gun and go where it points, in
+  dives and climbs too.
+- Fighters no longer get stuck in a hill the scroll carries them into, and spinners go round
+  buildings and rock walls instead of through them.
+- **Lives carry over** from level to level: spare ones are kept, lost ones aren't topped up. A
+  level code starts with 3.
+- **Winner screen** with a medal. Gold: the whole game with no level code, 3 or more lives
+  left (two players: 6), and no pilot left behind. Gold without losing a single ship
+  also gets the Legendary badge. Silver: the whole game with no level code. Bronze: every level finished, with level codes.
+- **Online hall of fame** for everyone who makes it to the end. After the winner screen you
+  can publish your run with your name, medal, score, time and platform. On the website you can
+  add your country, a social name and a link to your video, and share your medal.
+- **High scores and the world hall of fame on the start menu.** Both are shown in the game, and
+  the high score board opens the hall too. The game goes online only when you open the hall.
+  If that fails or takes more than 5 seconds, you get the web address and a QR code instead.
+- **Watch any run.** Runs are recorded as they are played (the controls, not video), and play
+  back in the browser. The game keeps your highest scoring run of each level, also after
+  an update, so a game finished with level codes can join the hall and be watched too.
+- Fixed: names typed on the high score board didn't work in the browser version.
+
 ## v0.4.0: Level 4, Deep in Enemy Territory
 
 - Back in the heli for 8 stages: the front line, rocket fields, the enemy airfield, the

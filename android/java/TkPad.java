@@ -82,6 +82,15 @@ class TkPad implements View.OnGenericMotionListener {
         }
     }
 
+    /** Opens a web page (the hall of fame) in the phone's browser. */
+    static void open(Activity a, String page) {
+        try {
+            a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(page)));
+        } catch (Exception e) {
+            // no browser: nothing to open it with
+        }
+    }
+
     // which keys the stick, hat and triggers hold down right now
     private boolean left, right, up, down, fire, bomb;
 

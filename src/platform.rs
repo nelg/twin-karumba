@@ -31,6 +31,14 @@ pub mod js {
         pub fn tk_audio_queued() -> f32;
         /// Queues interleaved stereo f32 samples at 44.1 kHz.
         pub fn tk_audio_push(samples: *const f32, len: usize);
+        /// Sends a run to the hall of fame: address, then the recording. Gives up after `secs`.
+        pub fn tk_hall_send(url: *const u8, url_len: usize, file: *const u8, file_len: usize, secs: u32);
+        /// Asks the hall for what's at an address. Gives up after `secs`.
+        pub fn tk_hall_get(url: *const u8, url_len: usize, secs: u32);
+        /// The answer (status 0: not reached). Returns its length, or -1 while it isn't there.
+        pub fn tk_hall_poll(status: *mut u32, out: *mut u8, cap: usize) -> i32;
+        /// Opens a web page in a new tab.
+        pub fn tk_open(url: *const u8, url_len: usize);
         /// Loading is done: the page hides its "Loading" text.
         pub fn tk_ready();
     }
@@ -45,7 +53,7 @@ pub fn option(name: &str) -> Option<String> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn option(name: &str) -> Option<String> {
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; 512]; // TK_REPLAY can be a whole web address
     let n = unsafe { js::tk_option(name.as_ptr(), name.len(), buf.as_mut_ptr(), buf.len()) };
     if n < 0 {
         return None;
@@ -102,12 +110,12 @@ pub fn write_save(name: &str, text: &str) {
 /// In the browser a save file is an entry in the page's local storage.
 #[cfg(target_arch = "wasm32")]
 pub fn read_save(name: &str) -> Option<String> {
-    let mut buf = vec![0u8; 4096];
+    let mut buf = vec![0u8; 2 << 20]; // the recording of a level can be long
     let n = unsafe { js::tk_store_get(name.as_ptr(), name.len(), buf.as_mut_ptr(), buf.len()) };
     if n < 0 {
         return None;
     }
-    buf.truncate((n as usize).min(4096));
+    buf.truncate(n as usize);
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -121,5 +129,59 @@ pub fn ready() {
     #[cfg(target_arch = "wasm32")]
     unsafe {
         js::tk_ready()
+    }
+}
+
+/// A line for the terminal, or the browser's console.
+pub fn log(text: &str) {
+    if WEB {
+        macroquad::logging::info!("{}", text);
+    } else {
+        eprintln!("{text}");
+    }
+}
+
+/// Opens a web page (https only) in the player's browser.
+#[cfg(target_arch = "wasm32")]
+pub fn open_page(url: &str) {
+    unsafe { js::tk_open(url.as_ptr(), url.len()) };
+}
+
+/// Opens a web page (https only) in the player's browser.
+#[cfg(target_os = "android")]
+pub fn open_page(url: &str) {
+    use macroquad::miniquad::native::android::{ACTIVITY, attach_jni_env};
+    // MainActivity.tkOpen (put there by android/build-apk.sh) hands it to the phone
+    let Ok(text) = std::ffi::CString::new(url) else { return };
+    unsafe {
+        let env = attach_jni_env();
+        let class = (**env).GetObjectClass.unwrap()(env, ACTIVITY);
+        let method = (**env).GetMethodID.unwrap()(env, class, c"tkOpen".as_ptr(), c"(Ljava/lang/String;)V".as_ptr());
+        if method.is_null() {
+            (**env).ExceptionClear.unwrap()(env);
+            return;
+        }
+        let page = (**env).NewStringUTF.unwrap()(env, text.as_ptr());
+        (**env).CallVoidMethod.unwrap()(env, ACTIVITY, method, page);
+        (**env).DeleteLocalRef.unwrap()(env, page);
+        (**env).DeleteLocalRef.unwrap()(env, class);
+    }
+}
+
+/// Opens a web page (https only) in the player's browser.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub fn open_page(url: &str) {
+    use std::process::{Command, Stdio};
+    let mut c = if cfg!(windows) {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
+    };
+    match c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        // wait for it on the side, so it doesn't stay behind as a zombie
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(e) => log(&format!("can't open {url}: {e}")),
     }
 }

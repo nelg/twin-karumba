@@ -7,6 +7,7 @@
 //! This follows `levels/src/level_render.py` (the reference parser) so all three
 //! prototypes read the file the same way.
 
+use crate::det::Det;
 use macroquad::math::{vec2, Vec2};
 
 pub const TILE: f32 = 22.5;
@@ -60,6 +61,8 @@ pub struct Column {
 pub struct Level {
     #[allow(dead_code)] // the `name:` header line, not shown in game yet
     pub name: String,
+    /// Changes with any change to the level file: old recordings of it don't fit then.
+    pub hash: u32,
     pub scroll: f32, // tiles per second
     pub cols: Vec<Column>,
     pub marks: Vec<char>,
@@ -114,6 +117,14 @@ pub struct Level {
     pub gallium_shield: bool,
     /// level 4: how far (degrees, up or down) the laser may be adjusted in the briefing; 0 = not offered
     pub laser_adjust: f32,
+    /// level 5 (`start_kit: gun=bullets`): ships start with bullets, not the laser
+    pub start_bullets: bool,
+    /// level 5: the names of the bases to restock with gallium, one for each `c` pad
+    pub bases: Vec<String>,
+    /// level 5: which of them (0 = the first) the enemy holds: its aircraft come first
+    pub captured: Option<usize>,
+    /// the column where the escort turns for home (header escort_leaves; else stage 2)
+    pub escort_leaves: Option<usize>,
     /// a radio message for the start of the last return-leg stage (the next radio_N
     /// after the `!` markers' ones)
     pub radio_back: Option<[String; 3]>,
@@ -146,7 +157,9 @@ impl Level {
         let mut mazes: Vec<(usize, usize, usize, usize)> = Vec::new();
         let mut boulder_sizes: Vec<(usize, f32)> = Vec::new();
         let (mut goal_gallium, mut ship_midge, mut music, mut briefing) = (0, false, String::new(), None);
-        let (mut gallium_shield, mut laser_adjust) = (false, 0.0);
+        let (mut gallium_shield, mut laser_adjust, mut start_bullets) = (false, 0.0, false);
+        let (mut bases, mut captured) = (Vec::new(), None);
+        let mut escort_leaves = None;
         for line in head.lines() {
             if let Some((k, v)) = line.split_once(':') {
                 // comments in brackets after the value are notes for people
@@ -190,6 +203,10 @@ impl Level {
                     "briefing" => briefing = Some(v.trim().to_string()),
                     "shield" => gallium_shield = v.trim() == "gallium",
                     "laser_adjust" => laser_adjust = v.trim().parse().unwrap_or(0.0),
+                    "start_kit" => start_bullets = v.split_whitespace().any(|w| w == "gun=bullets"),
+                    "bases" => bases = v.split('|').map(|x| x.trim().to_string()).collect(),
+                    "captured" => captured = v.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)),
+                    "escort_leaves" => escort_leaves = v.trim().parse().ok(),
                     "name" => name = v.trim().to_string(),
                     "scroll" => scroll = v.trim().parse().unwrap_or(3.0),
                     "tile_rows" => rows = v.trim().parse().unwrap_or(24),
@@ -303,6 +320,7 @@ impl Level {
         let radio_back = if stages_back.is_empty() { None } else { find(&(n_marks + 1).to_string()) };
         let mut lvl = Level {
             name,
+            hash: crate::replay::hash(text.as_bytes()),
             scroll,
             cols,
             marks,
@@ -335,6 +353,10 @@ impl Level {
             briefing,
             gallium_shield,
             laser_adjust,
+            start_bullets,
+            bases,
+            captured,
+            escort_leaves,
             radio_back,
             grid: if tall { play.iter().flat_map(|r| r.iter().copied()).collect() } else { Vec::new() },
         };
@@ -555,7 +577,7 @@ impl Level {
     pub fn slope_deg_at(&self, x: f32, y: f32) -> f32 {
         let a = self.ground_at(x - 4.0, y);
         let b = self.ground_at(x + 4.0, y);
-        ((a - b) / 8.0).atan().to_degrees()
+        ((a - b) / 8.0).datan().to_degrees()
     }
 
     /// Section start columns (digits in the marker lane) as (col, digit).

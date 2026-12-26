@@ -311,6 +311,11 @@
   "telegraph_s": 0.6,
   "beam_s": 1.4
  },
+ "hall": {
+  "_note": "the online hall of fame. url: the service in hall/ (empty = not offered in the game); page: its page on the website",
+  "url": "https://karumba-hall.elm.nz",
+  "page": "https://nelg.github.io/twin-karumba/hall.html"
+ },
  "title": {
   "_note": "logo: chrome (style A) or sunset (style C)",
   "logo": "chrome"

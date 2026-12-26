@@ -5,7 +5,7 @@
 #     makepkg -si
 
 pkgname=twin-karumba
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Side-scrolling arcade shooter with a twin-rotor heli gunship, for 1 or 2 players"
 arch=('x86_64')
@@ -15,7 +15,8 @@ license=('LicenseRef-Twin-Karumba-Beta')
 depends=('glibc' 'gcc-libs' 'libx11' 'libxi' 'libxkbcommon' 'libglvnd' 'libpulse' 'hicolor-icon-theme')
 optdepends=('alsa-lib: sound without PulseAudio or PipeWire')
 makedepends=('git' 'cargo')
-options=('!debug')
+# no lto: the C code in the HTTPS library can't be linked into a Rust program with it
+options=('!debug' '!lto')
 source=("git+$url.git#tag=v$pkgver")
 sha256sums=('SKIP')
 

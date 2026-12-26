@@ -53,8 +53,13 @@ pub fn draw(g: &Game, sp: &Sprites, t: f32, join_hint: bool) {
         draw_text_px(&format!("{:07}", p.score), x0, 10.0, 2.0, WHITE, Some(OL));
         // lives as tiny KX-2 icons
         let lx = x0 + 66.0;
-        for k in 0..p.lives.clamp(0, 6) {
+        let icons = if p.lives > 6 { 1 } else { p.lives.max(0) };
+        for k in 0..icons {
             sp.kx2[i].draw(0, 0, lx + 10.0 + k as f32 * 16.0, 13.0, 0.09, 0.0, false, WHITE);
+        }
+        if p.lives > 6 {
+            // too many for a row (lives carry over from level to level): one and a number
+            draw_text_px(&format!("X{}", p.lives), lx + 24.0, 8.0, 2.0, WHITE, None);
         }
         if p.out {
             draw_text_px("GAME OVER", lx, 9.0, 1.0, Color::new(1.0, 0.4, 0.4, 1.0), None);
@@ -111,6 +116,13 @@ pub fn draw(g: &Game, sp: &Sprites, t: f32, join_hint: bool) {
     if g.goal_gallium > 0 {
         let txt = format!("GALLIUM {}/{}", g.gallium, g.goal_gallium);
         let c = if g.gallium >= g.goal_gallium { Color::new(0.5, 1.0, 0.6, 1.0) } else { Color::new(0.47, 0.9, 1.0, 1.0) };
+        draw_text_px(&txt, sx + n as f32 * 10.0 + 8.0, 12.0, 1.0, c, None);
+    }
+    // level 5: bases restocked, or the aircraft still over the captured one
+    if !g.bases.is_empty() {
+        let left = g.aircraft_left();
+        let done = g.bases.iter().filter(|b| b.up > 0.0).count();
+        let (txt, c) = if left > 0 { (format!("ENEMY AIRCRAFT {left}"), Color::new(1.0, 0.4, 0.35, 1.0)) } else { (format!("BASES {done}/{}", g.bases.len()), GALLIUM[0]) };
         draw_text_px(&txt, sx + n as f32 * 10.0 + 8.0, 12.0, 1.0, c, None);
     }
     let _ = draw_text_px_centered;
