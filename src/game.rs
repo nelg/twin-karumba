@@ -11,7 +11,7 @@
 
 use crate::assets::{Sfx, Sprites};
 use crate::fx::{AnimKind, Fx};
-use crate::level::{Level, SCREEN_H, SCREEN_W, TILE};
+use crate::level::{Level, Thing, SCREEN_H, SCREEN_W, TILE};
 use crate::pixel::draw_text_px_centered;
 use crate::tuning::Cfg;
 use macroquad::prelude::*;
@@ -118,6 +118,10 @@ pub struct Player {
     pub laser_target: Option<u32>,
     pub laser_dwell: f32,
     pub laser_end: Option<Vec2>,
+    /// where the beam turns on solar panels, on its way to laser_end
+    pub laser_bends: Vec<Vec2>,
+    /// the laser's own angle against the ship, degrees, + = down (set in level 4's briefing)
+    pub laser_adj: f32,
     pub laser_snd: f32,
     pub hoist: Option<(usize, f32)>, // (site index, time)
     /// level 3 (the Midge has no crane): the pilot on foot fetching a site's load:
@@ -174,6 +178,8 @@ impl Player {
             laser_target: None,
             laser_dwell: 0.0,
             laser_end: None,
+            laser_bends: Vec::new(),
+            laser_adj: 0.0,
             laser_snd: 0.0,
             hoist: None,
             walker: None,
@@ -553,7 +559,7 @@ pub struct Walker {
 }
 
 /// Codes typed on the start screen: (level, code).
-pub const LEVEL_CODES: [(usize, &str); 2] = [(2, "4721"), (3, "8352")];
+pub const LEVEL_CODES: [(usize, &str); 3] = [(2, "4721"), (3, "8352"), (4, "6194")];
 
 const TAKEOFF_S: f32 = 3.0;
 const LAND_Y: f32 = 30.0; // heli centre above the ground when sitting on its wheels
@@ -571,6 +577,62 @@ pub enum Phase {
     Landing(f32),
     Clear(f32),
     Over(f32),
+}
+
+/// A solar panel: a mirror for the players' lasers. Bombs blow it up.
+pub struct Panel {
+    /// the middle of the mirror
+    pub x: f32,
+    pub y: f32,
+    /// hangs from a roof
+    pub roof: bool,
+    /// the mirror's slope in degrees: 0 lies flat, 45 leans like a /, 135 like a \
+    pub slope: f32,
+    pub dead: bool,
+    /// > 0 just after a beam turned on it
+    pub lit: f32,
+}
+
+impl Panel {
+    /// From the middle of the mirror to one of its ends. It spans one tile across, so
+    /// panels on neighbouring tiles touch, but a steep one is at most 32 art px long.
+    pub fn arm(&self) -> Vec2 {
+        let (s, c) = self.slope.to_radians().sin_cos();
+        vec2(c, -s) * (TILE / 2.0 / c.abs().max(0.01)).min(16.0)
+    }
+
+    /// The level file's letters: / and \ slope 45 degrees (\ hangs from a roof), the digits
+    /// 0-8 slope 20 degrees each (2 = 40 degrees) and hang when the tile above is solid.
+    fn from_thing(level: &Level, t: &Thing) -> Option<Panel> {
+        let slope = match t.ch {
+            '/' | '\\' => 45.0,
+            '0'..='8' => t.ch.to_digit(10)? as f32 * 20.0,
+            _ => return None,
+        };
+        let (x, above) = (t.x(), t.y() - TILE);
+        let roof = t.ch == '\\' || (t.ch != '/' && level.solid(x, above));
+        let y = if roof { roof_over(level, t) + PANEL_POST } else { floor_under(level, t) - PANEL_POST };
+        Some(Panel { x, y, roof, slope, dead: false, lit: 0.0 })
+    }
+}
+
+/// How far the middle of a panel's mirror is off the ground or the roof (art px).
+const PANEL_POST: f32 = 18.0;
+/// A beam turns on at most this many panels.
+const MAX_BENDS: usize = 16;
+/// Points for bombing a panel.
+const PANEL_SCORE: i32 = 50;
+
+/// What a thing stands on: the ground, or the metal block (%) right under it.
+fn floor_under(level: &Level, t: &Thing) -> f32 {
+    let y = t.y() + TILE;
+    if !level.tall && level.block(t.x(), y) { y - TILE / 2.0 } else { level.ground_at(t.x(), t.y()) }
+}
+
+/// What a thing hangs from: the roof, or the metal block (%) right above it.
+fn roof_over(level: &Level, t: &Thing) -> f32 {
+    let y = t.y() - TILE;
+    if !level.tall && level.block(t.x(), y) { y + TILE / 2.0 } else { level.ceil_at(t.x(), t.y()) }
 }
 
 pub struct Game {
@@ -596,6 +658,10 @@ pub struct Game {
     /// teammates' shots: position, velocity, which mate
     pub mate_shots: Vec<(Vec2, Vec2, usize)>,
     pub walkers: Vec<Walker>,
+    pub panels: Vec<Panel>,
+    /// level 4: the stronger shield, in its own hue
+    pub gallium_shield: bool,
+    pub laser_adjust: f32,
     pub pads: Vec<Vec2>, // landing pads (x, ground y), left to right
     /// base buildings; the last one is where the pilots walk in at the end
     pub buildings: Vec<Vec2>,
@@ -736,6 +802,9 @@ impl Game {
             mates: Vec::new(),
             mate_shots: Vec::new(),
             walkers: Vec::new(),
+            panels: level.things.iter().filter_map(|t| Panel::from_thing(level, t)).collect(),
+            gallium_shield: level.gallium_shield,
+            laser_adjust: level.laser_adjust,
             pads: level.things_of('_').map(|t| vec2(t.x(), level.ground_at(t.x(), t.y()))).collect(),
             buildings: level.things_of('B').map(|t| vec2(t.x(), level.ground_at(t.x(), t.y()))).collect(),
             storms: level
@@ -843,6 +912,13 @@ impl Game {
                 p.laser_green = true;
             }
         }
+        if level.briefing.is_some() && g.checkpoint == 0 {
+            // the briefing comes before the take-off
+            g.phase = Phase::Briefing(0.0);
+        }
+        if let Some(a) = crate::platform::option("TK_LASER_ANGLE").and_then(|s| s.parse::<f32>().ok()) {
+            g.players[0].laser_adj = a.clamp(-g.laser_adjust, g.laser_adjust); // test: + = down
+        }
         if g.midge {
             // the Midge has its proton cannon only
             for p in g.players.iter_mut() {
@@ -851,6 +927,105 @@ impl Game {
             }
         }
         g
+    }
+
+    /// Leaves the briefing: up off the pads (level 4), or straight into the mine (level 3).
+    pub fn launch(&mut self) {
+        for p in self.players.iter_mut() {
+            p.laser_adj = p.laser_adj.round();
+        }
+        if !self.midge && self.pads.len() >= 4 {
+            self.phase = Phase::Takeoff(0.0);
+        } else {
+            self.phase = Phase::Playing;
+            self.message = Some(("SECTION 1".into(), 2.0));
+        }
+    }
+
+    /// Where a player's laser goes from `tip` along `dir`: reflecting off each solar panel
+    /// it meets as light does off a mirror, until it hits an enemy, the land or the edge of the view.
+    /// Returns the panels it turned on with the points where it turned, its end, and the enemy.
+    fn trace_laser(&self, level: &Level, tip: Vec2, dir: Vec2) -> (Vec<(usize, Vec2)>, Vec2, Option<usize>) {
+        let (cam, cy) = (self.cam_x, self.cam_y);
+        let (mut from, mut dir) = (tip, dir);
+        let mut bends: Vec<(usize, Vec2)> = Vec::new();
+        loop {
+            let mut end_s = 0.0;
+            while end_s < 1200.0 {
+                let q = from + dir * end_s;
+                if q.x > cam + SCREEN_W || q.x < cam || q.y < cy + HUD_H || q.y > cy + SCREEN_H || level.solid(q.x, q.y) {
+                    break;
+                }
+                end_s += 3.0;
+            }
+            // the nearest panel on the way (not the one it just left)
+            let last = bends.last().map(|b| b.0);
+            let mut panel: Option<(usize, f32)> = None;
+            if bends.len() < MAX_BENDS {
+                for (k, pn) in self.panels.iter().enumerate() {
+                    if Some(k) == last || pn.dead || (pn.x - from.x).abs() > 1200.0 {
+                        continue;
+                    }
+                    if let Some(s) = ray_line(from, dir, vec2(pn.x, pn.y), pn.arm()) {
+                        if s < end_s && panel.is_none_or(|p| s < p.1) {
+                            panel = Some((k, s));
+                        }
+                    }
+                }
+            }
+            let mut hit: Option<(usize, f32)> = None;
+            for (k, e) in self.enemies.iter().enumerate() {
+                if e.dead {
+                    continue;
+                }
+                let (hw, hh) = e.kind.half();
+                let s_hit = if bends.is_empty() {
+                    // where the beam crosses the enemy's front edge, and its height there
+                    let s_hit = ((e.x - hw).max(tip.x) - tip.x) / dir.x.max(0.2);
+                    let y = tip.y + dir.y * ((e.x - tip.x) / dir.x.max(0.2));
+                    ((e.y - y).abs() <= hh + 2.0 && e.x + hw > tip.x).then_some(s_hit)
+                } else {
+                    ray_box(from, dir, vec2(e.x, e.y), vec2(hw + 2.0, hh + 2.0))
+                };
+                if let Some(s) = s_hit {
+                    if s < end_s && hit.is_none_or(|h| s < h.1) {
+                        hit = Some((k, s));
+                    }
+                }
+            }
+            if let Some((k, s)) = hit {
+                if panel.is_none_or(|p| s <= p.1) {
+                    return (bends, from + dir * s, Some(k));
+                }
+            }
+            let Some((k, s)) = panel else {
+                return (bends, from + dir * end_s, None);
+            };
+            let at = from + dir * s;
+            bends.push((k, at));
+            let along = self.panels[k].arm().normalize();
+            dir = (along * 2.0 * dir.dot(along) - dir).normalize();
+            from = at;
+        }
+    }
+
+    /// The gallium shield breaking: a blast that clears nearby enemies and their shots.
+    fn shield_burst(&mut self, i: usize, level: &Level) {
+        let c = vec2(self.players[i].x, self.players[i].y);
+        let r = self.cfg.gallium_burst;
+        self.players[i].invuln = self.players[i].invuln.max(0.8);
+        self.fx.explode(c.x, c.y, 2.0);
+        for s in self.shots.iter_mut() {
+            if vec2(s.x, s.y).distance(c) < r {
+                s.dead = true;
+            }
+        }
+        for k in 0..self.enemies.len() {
+            let e = &self.enemies[k];
+            if !e.dead && e.pos().distance(c) < r {
+                self.hit_enemy(k, i, 1, level);
+            }
+        }
     }
 
     /// True while the second player is in the game.
@@ -1176,6 +1351,14 @@ impl Game {
         p.hoist = None;
         p.reload_t = 10.0;
         p.laser_target = None;
+        if self.level_no >= 4 {
+            // level 4 is too thick with enemies to survive bare, and is built round the
+            // laser: a new ship comes with both
+            p.shield = 1.0;
+            p.laser = true;
+            p.laser_green = true;
+            p.laser_hot = 0.0;
+        }
     }
 
     /// Debug: number keys 1-9 jump straight to that section (stage). Players who are
@@ -1286,6 +1469,17 @@ impl Game {
             }
             Phase::Briefing(t) => {
                 self.phase = Phase::Briefing(t + dt);
+                if self.laser_adjust > 0.0 && t > 0.4 {
+                    // level 4: up / down sets each player's laser angle
+                    for i in 0..2 {
+                        let a = self.players[i].laser_adj;
+                        let b = (a + inputs[i].my * 18.0 * dt).clamp(-self.laser_adjust, self.laser_adjust);
+                        self.players[i].laser_adj = if inputs[i].my == 0.0 { a.round() } else { b };
+                        if a.round() != b.round() {
+                            self.sfx("cannon", 0.15);
+                        }
+                    }
+                }
                 return;
             }
             Phase::Landing(t) => {
@@ -1373,6 +1567,10 @@ impl Game {
             }
             self.sfx_queue.push(("extra-life", 0.8));
             return;
+        }
+
+        for pn in self.panels.iter_mut() {
+            pn.lit = (pn.lit - dt).max(0.0);
         }
 
         // ---- checkpoints ----
@@ -1609,6 +1807,7 @@ impl Game {
         // ---- cannon / laser ----
         let tip = p.local(GUN_TIP, cfg.scale);
         p.laser_end = None;
+        p.laser_bends.clear();
         // The laser uses no fuel, but after cfg.laser_overheat s of continuous fire it
         // overheats and the guns fall back to bullets for cfg.laser_cool s. Letting go
         // of fire before then resets it.
@@ -1638,34 +1837,15 @@ impl Game {
         if inp.fire && laser_ok && p.laser_hot <= 0.0 {
             // laser: instant beam along the ship's tilt (like the bullets) to the first
             // target or terrain. `s` is the distance along the beam.
-            let a = p.tilt.to_radians();
+            // (level 4: plus the angle picked in the briefing, and turning on solar panels)
+            let a = (p.tilt + p.laser_adj).to_radians();
             let dir = vec2(a.cos() * p.face, a.sin());
-            let mut end_s = 0.0;
-            while end_s < 1200.0 {
-                let q = tip + dir * end_s;
-                if q.x > cam + SCREEN_W || q.x < cam || q.y < cy + HUD_H || q.y > cy + SCREEN_H || level.solid(q.x, q.y) {
-                    break;
-                }
-                end_s += 3.0;
-            }
-            let mut hit: Option<(usize, f32)> = None;
-            for (k, e) in self.enemies.iter().enumerate() {
-                if e.dead {
-                    continue;
-                }
-                let (hw, hh) = e.kind.half();
-                // where the beam crosses the enemy's front edge, and its height there
-                let s_hit = ((e.x - hw).max(tip.x) - tip.x) / dir.x.max(0.2);
-                let y = tip.y + dir.y * ((e.x - tip.x) / dir.x.max(0.2));
-                if (e.y - y).abs() <= hh + 2.0 && e.x + hw > tip.x && s_hit < end_s {
-                    if hit.map_or(true, |h| s_hit < h.1) {
-                        hit = Some((k, s_hit));
-                    }
-                }
+            let (bends, end, hit) = self.trace_laser(level, tip, dir);
+            for &(k, _) in &bends {
+                self.panels[k].lit = 0.1;
             }
             let p = &mut self.players[i];
-            if let Some((k, sh)) = hit {
-                end_s = sh;
+            if let Some(k) = hit {
                 let e = &self.enemies[k];
                 if p.laser_target == Some(e.id) {
                     p.laser_dwell += dt;
@@ -1682,7 +1862,8 @@ impl Game {
                 p.laser_target = None;
             }
             let p = &mut self.players[i];
-            p.laser_end = Some(tip + dir * end_s);
+            p.laser_bends = bends.iter().map(|b| b.1).collect();
+            p.laser_end = Some(end);
             p.laser_snd -= dt;
             if p.laser_snd <= 0.0 {
                 p.laser_snd = 0.25;
@@ -1969,7 +2150,7 @@ impl Game {
             let (x, y) = (t.x(), t.y());
             let id = self.new_id();
             let on_ground = |k: Kind| {
-                let mut e = Enemy::new(id, k, x, level.ground_at(x, t.y()) - k.half().1);
+                let mut e = Enemy::new(id, k, x, floor_under(level, t) - k.half().1);
                 e.oy = e.y;
                 e
             };
@@ -2000,7 +2181,7 @@ impl Game {
                     Some(e)
                 }
                 'C' => {
-                    let mut e = Enemy::new(id, Kind::Turret, x, level.ceil_at(x, t.y()).max(TILE) + 10.0);
+                    let mut e = Enemy::new(id, Kind::Turret, x, roof_over(level, t).max(TILE) + 10.0);
                     e.var = gen_range(0, 3);
                     e.aim = 2.2; // barrel pointing down and back
                     Some(e)
@@ -2224,7 +2405,7 @@ impl Game {
 
     /// How far a tank/truck can drive from x: flat-ish ground, no cliffs or steep slopes.
     fn drive_range(&self, level: &Level, x: f32, y: f32) -> (f32, f32) {
-        let ok = |xx: f32| level.slope_deg_at(xx, y).abs() <= self.cfg.tank_slope && level.col_at(xx).gtype != '█';
+        let ok = |xx: f32| level.slope_deg_at(xx, y).abs() <= self.cfg.tank_slope && level.col_at(xx).gtype != '█' && !level.block(xx, level.ground_at(xx, y) - 10.0);
         let mut a = x;
         while a > x - 260.0 && ok(a - 4.0) && (level.ground_at(a - 4.0, y) - level.ground_at(a, y)).abs() < 3.0 {
             a -= 4.0;
@@ -3650,15 +3831,20 @@ impl Game {
     }
 
     /// A hit on a player: the shield soaks `cost` if it is up, otherwise the ship is lost.
-    fn hurt_player(&mut self, i: usize, cost: f32, _level: &Level) {
+    fn hurt_player(&mut self, i: usize, cost: f32, level: &Level) {
         let p = &mut self.players[i];
         if !p.alive || p.invuln > 0.0 {
             return;
         }
         if p.shield > 0.0 {
-            p.shield = (p.shield - cost).max(0.0);
+            p.shield = p.shield - cost * if self.gallium_shield { self.cfg.gallium_factor } else { 1.0 };
+            p.shield = if p.shield < 0.005 { 0.0 } else { p.shield };
+            let burst = self.gallium_shield && p.shield <= 0.0;
             p.shield_flash = 0.15;
             self.sfx_queue.push((if p.shield <= 0.0 { "shield-down" } else { "shield-hit" }, 0.7));
+            if burst {
+                self.shield_burst(i, level);
+            }
             return;
         }
         if self.god {
@@ -3796,7 +3982,8 @@ impl Game {
             let nose = vec2(x, y + 4.0);
             let mut boom = level.solid(nose.x, nose.y) || y > self.cam_y + SCREEN_H;
             if !boom {
-                boom = self.enemies.iter().any(|e| !e.dead && e.kind != Kind::Rock && e.contains(nose, 2.0));
+                boom = self.enemies.iter().any(|e| !e.dead && e.kind != Kind::Rock && e.contains(nose, 2.0))
+                    || self.panels.iter().any(|pn| !pn.dead && vec2(pn.x, pn.y).distance(nose) < 14.0);
             }
             if boom {
                 self.bombs[bi].dead = true;
@@ -3804,6 +3991,13 @@ impl Game {
                 self.fx.flash(x, y, 40.0, 0.3, Color::new(1.0, 0.7, 0.3, 0.9));
                 self.fx.sparks(x, y, 8, 200.0, Color::new(1.0, 0.8, 0.4, 1.0));
                 self.sfx_queue.push(("bomb-hit", 0.7));
+                // solar panels in reach break
+                for pn in self.panels.iter_mut().filter(|pn| !pn.dead && vec2(pn.x, pn.y).distance(vec2(x, y)) < 34.0) {
+                    pn.dead = true;
+                    self.fx.explode(pn.x, pn.y, 0.7);
+                    self.fx.sparks(pn.x, pn.y, 10, 220.0, Color::new(0.6, 0.85, 1.0, 1.0));
+                    self.players[owner].score += PANEL_SCORE;
+                }
                 // blast radius: kills ground and air targets touching it
                 for k in 0..self.enemies.len() {
                     let e = &self.enemies[k];
@@ -4131,6 +4325,13 @@ impl Game {
             let h = sheet.size(1.0).y;
             sheet.draw(0, f, x, g - h / 2.0 + 1.0, 1.0, 0.0, false, WHITE);
         }
+        // solar panels (level 4)
+        for pn in self.panels.iter().filter(|p| !p.dead && p.x > self.cam_x - 60.0 && p.x < self.cam_x + SCREEN_W + 60.0) {
+            let f = if pn.lit > 0.0 { 4 } else { ((t * 3.0 + pn.x * 0.01) as usize) % 4 };
+            // sheet rows 0-8: slopes of 0-160 degrees in steps of 20; row 9: 45 degrees
+            let row = if pn.slope == 45.0 { 9 } else { (pn.slope / 20.0) as usize };
+            sp.solar[pn.roof as usize].draw(row, f, pn.x, pn.y, 1.0, 0.0, false, WHITE);
+        }
         // enemies
         for e in &self.enemies {
             if !e.dead {
@@ -4296,11 +4497,7 @@ impl Game {
             // player laser beam
             if let Some(end) = p.laser_end {
                 let tip = p.local(GUN_TIP, self.cfg.scale);
-                let len = (end - tip).length();
-                let dir = (end - tip).normalize_or_zero();
-                let rot = dir.y.atan2(dir.x);
                 let seg: f32 = 40.0;
-                let mut d = 0.0;
                 let f = ((t * 30.0) as usize) % 4;
                 // about to overheat: the hot beam; level 2: green
                 let hot = p.laser_hold > self.cfg.laser_overheat - 0.5;
@@ -4311,11 +4508,23 @@ impl Game {
                 } else {
                     (&sp.laser[p.id], &sp.laser_head[p.id], pc[p.id])
                 };
-                while d < len {
-                    let w = seg.min(len - d);
-                    let q = tip + dir * d;
-                    beam.draw_stretch(0, f, q.x, q.y - 5.0, w, 10.0, rot, q, WHITE);
-                    d += seg;
+                // one straight run from bend to bend
+                let mut from = tip;
+                for &to in p.laser_bends.iter().chain(std::iter::once(&end)) {
+                    let len = (to - from).length();
+                    let dir = (to - from).normalize_or_zero();
+                    let rot = dir.y.atan2(dir.x);
+                    let mut d = 0.0;
+                    while d < len {
+                        let w = seg.min(len - d);
+                        let q = from + dir * d;
+                        beam.draw_stretch(0, f, q.x, q.y - 5.0, w, 10.0, rot, q, WHITE);
+                        d += seg;
+                    }
+                    if to != end {
+                        g(to.x, to.y, 24.0, gc);
+                    }
+                    from = to;
                 }
                 head.draw(0, f % 3, end.x, end.y, 1.2, 0.0, false, WHITE);
                 g(end.x, end.y, 18.0, gc);
@@ -4361,7 +4570,7 @@ impl Game {
         // shields glow a little
         for p in &self.players {
             if p.alive && p.shield > 0.0 {
-                let mut c = pc[p.id];
+                let mut c = if self.gallium_shield { crate::hud::GALLIUM[p.id] } else { pc[p.id] };
                 c.a = 0.18;
                 g(p.x + 8.0, p.y - 2.0, 80.0, c);
             }
@@ -4510,7 +4719,7 @@ impl Game {
         if p.shield > 0.0 {
             let f = if p.shield_flash > 0.0 { 8 } else { ((p.anim * 12.0) as usize) % 8 };
             let a = 0.55 + 0.45 * p.shield;
-            sp.shield[i].draw(0, f, p.x, p.y + bob, cfg.scale, rot, false, Color::new(1.0, 1.0, 1.0, a * alpha));
+            (if self.gallium_shield { &sp.shield_gallium } else { &sp.shield })[i].draw(0, f, p.x, p.y + bob, cfg.scale, rot, false, Color::new(1.0, 1.0, 1.0, a * alpha));
         }
         if self.god && crate::platform::option("TK_SHOW_HITBOX").is_some() {
             let (c, h) = p.hitbox(cfg);
@@ -4782,6 +4991,36 @@ fn line_of_sight(level: &Level, a: Vec2, b: Vec2) -> bool {
         }
     }
     true
+}
+
+/// How far along the ray from `o` (direction `d`, unit length) it enters the box
+/// (centre c, half size h), if it does.
+fn ray_box(o: Vec2, d: Vec2, c: Vec2, h: Vec2) -> Option<f32> {
+    let (mut near, mut far) = (0.0f32, f32::MAX);
+    for (o, d, c, h) in [(o.x, d.x, c.x, h.x), (o.y, d.y, c.y, h.y)] {
+        if d.abs() < 1e-5 {
+            if (o - c).abs() > h {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((c - h - o) / d, (c + h - o) / d);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    (near <= far).then_some(near)
+}
+
+/// How far along the ray from `o` (direction `d`) it crosses the line from `c - arm` to
+/// `c + arm`, if it does.
+fn ray_line(o: Vec2, d: Vec2, c: Vec2, arm: Vec2) -> Option<f32> {
+    let across = d.perp_dot(arm);
+    if across.abs() < 1e-4 {
+        return None; // side on
+    }
+    let s = (c - o).perp_dot(arm) / across;
+    let u = (c - o).perp_dot(d) / across;
+    (s > 0.01 && u.abs() <= 1.0).then_some(s)
 }
 
 /// Segment (a, b) against an axis-aligned box (centre c, half size h).

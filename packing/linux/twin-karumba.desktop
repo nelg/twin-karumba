@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Twin Karumba
+GenericName=Arcade Shooter
+Comment=Fly a twin-rotor heli gunship through a side-scrolling arcade shooter, for 1 or 2 players
+Exec=twin-karumba
+Icon=twin-karumba
+Terminal=false
+Categories=Game;ArcadeGame;
+Keywords=helicopter;shooter;arcade;scrolling;retro;
+StartupWMClass=twin-karumba

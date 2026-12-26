@@ -161,6 +161,9 @@ pub struct Cfg {
     pub retarget_s: f32,
     // shield
     pub shield_shot: f32,
+    /// level 4's gallium shield: every hit costs this much of the usual
+    pub gallium_factor: f32,
+    pub gallium_burst: f32,
     pub ram_balloon: f32,
     pub ram_drone: f32,
     pub ram_fighter: f32,
@@ -295,6 +298,8 @@ impl Cfg {
             overlap_fade: t.f("two_players.overlap_fade_threshold", 0.5),
             top_alpha: t.f("two_players.top_ship_alpha", 0.55),
             retarget_s: 2.0,
+            gallium_factor: t.f("shield.gallium_cost_factor", 0.5),
+            gallium_burst: t.f("shield.gallium_burst_radius", 150.0),
             shield_shot: t.f("shield.enemy_shot_cost", 0.3333),
             ram_balloon: t.f("shield.ram_cost.balloon", 1.0),
             ram_drone: t.f("shield.ram_cost.drone", 0.25),

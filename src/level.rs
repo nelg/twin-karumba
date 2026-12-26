@@ -26,9 +26,9 @@ pub fn is_block(c: char) -> bool {
 
 /// Palette names, in the order of the marker letters a..f.
 /// Land palettes, picked by marker letters a..i (g ice, h mars, i city are level 2's).
-/// j mine, k secure, l vault are level 3's.
-pub const PALETTES: [&str; 12] = ["green", "pink", "blue", "orange", "purple", "teal", "ice", "mars", "city", "mine", "secure", "vault"];
-pub const PAL_LETTERS: &str = "abcdefghijkl";
+/// j mine, k secure, l vault are level 3's. m front, n works are level 4's.
+pub const PALETTES: [&str; 14] = ["green", "pink", "blue", "orange", "purple", "teal", "ice", "mars", "city", "mine", "secure", "vault", "front", "works"];
+pub const PAL_LETTERS: &str = "abcdefghijklmn";
 
 #[derive(Clone, Debug)]
 pub struct Thing {
@@ -110,6 +110,10 @@ pub struct Level {
     #[allow(dead_code)] // the `music:` header; the songs are picked in tuning.json
     pub music: String,
     pub briefing: Option<String>,
+    /// level 4: the gallium shield (another hue, and hits cost less of it)
+    pub gallium_shield: bool,
+    /// level 4: how far (degrees, up or down) the laser may be adjusted in the briefing; 0 = not offered
+    pub laser_adjust: f32,
     /// a radio message for the start of the last return-leg stage (the next radio_N
     /// after the `!` markers' ones)
     pub radio_back: Option<[String; 3]>,
@@ -142,6 +146,7 @@ impl Level {
         let mut mazes: Vec<(usize, usize, usize, usize)> = Vec::new();
         let mut boulder_sizes: Vec<(usize, f32)> = Vec::new();
         let (mut goal_gallium, mut ship_midge, mut music, mut briefing) = (0, false, String::new(), None);
+        let (mut gallium_shield, mut laser_adjust) = (false, 0.0);
         for line in head.lines() {
             if let Some((k, v)) = line.split_once(':') {
                 // comments in brackets after the value are notes for people
@@ -183,6 +188,8 @@ impl Level {
                     "ship" => ship_midge = v.trim() == "midge",
                     "music" => music = v.trim().to_string(),
                     "briefing" => briefing = Some(v.trim().to_string()),
+                    "shield" => gallium_shield = v.trim() == "gallium",
+                    "laser_adjust" => laser_adjust = v.trim().parse().unwrap_or(0.0),
                     "name" => name = v.trim().to_string(),
                     "scroll" => scroll = v.trim().parse().unwrap_or(3.0),
                     "tile_rows" => rows = v.trim().parse().unwrap_or(24),
@@ -326,6 +333,8 @@ impl Level {
             ship_midge,
             music,
             briefing,
+            gallium_shield,
+            laser_adjust,
             radio_back,
             grid: if tall { play.iter().flat_map(|r| r.iter().copied()).collect() } else { Vec::new() },
         };

@@ -141,6 +141,109 @@ jobs:
           name: twin-karumba-android
           path: dist/twin-karumba-android.apk
 
+  # Linux packages, with a menu entry and icon (packing/). One RPM for all RPM
+  # distributions: it's built on AlmaLinux 9 for its older glibc, then checked on others.
+  rpm:
+    runs-on: ubuntu-latest
+    container: almalinux:9
+    steps:
+      - name: Install the build tools
+        run: dnf install -y git tar gzip rpm-build cargo rust gcc desktop-file-utils
+      - uses: actions/checkout@v4
+      - name: Check the packages have the game's version
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          grep -qx "pkgver=$version" packing/arch/PKGBUILD || { echo "packing/arch/PKGBUILD: pkgver isn't $version"; exit 1; }
+          grep -qx "Version: *$version" packing/rpm/twin-karumba.spec || { echo "twin-karumba.spec: Version isn't $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$PWD"
+          mkdir -p ~/rpmbuild/SOURCES dist
+          git archive --prefix=twin-karumba-$version/ -o ~/rpmbuild/SOURCES/twin-karumba-$version.tar.gz HEAD
+          rpmbuild -bb packing/rpm/twin-karumba.spec
+          cp ~/rpmbuild/RPMS/x86_64/twin-karumba-$version-1.x86_64.rpm dist/twin-karumba-linux-x86_64.rpm
+          rpm -qp --requires --recommends dist/*.rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twin-karumba-rpm
+          path: dist/*.rpm
+
+  # install the RPM, and play the first seconds on a virtual screen
+  rpm-check:
+    needs: rpm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fedora:latest
+            install: dnf install -y
+            xvfb: xorg-x11-server-Xvfb mesa-dri-drivers
+          - image: opensuse/tumbleweed:latest
+            install: zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm
+            xvfb: xorg-x11-server-Xvfb Mesa-dri tar gzip
+          - image: openmandriva/cooker:latest
+            install: dnf install -y --nogpgcheck
+            xvfb: x11-server-xvfb
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: twin-karumba-rpm
+      # (in one go: on a rolling distribution a second run may meet a half-updated system)
+      - name: Install the package and a virtual screen
+        run: |
+          ${{ matrix.install }} ./twin-karumba-linux-x86_64.rpm ${{ matrix.xvfb }}
+          rpm -ql twin-karumba
+      - name: Play
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 &
+          sleep 3
+          TK_WINDOWED=1 TK_LEVEL=4 TK_PLAY=1 TK_AUTOPILOT=1 TK_QUIT=12 TK_SHOTS="10:$PWD/shot.png" \
+            LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 timeout 120 twin-karumba
+          test -s shot.png
+
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install the build tools
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git sudo desktop-file-utils xorg-server-xvfb mesa
+          useradd -m builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          build=/home/builder/build
+          mkdir -p $build
+          cp packing/arch/PKGBUILD $build/
+          # build this commit, instead of the release tag in PKGBUILD's source
+          sed -i "s|^source=.*|source=(\"twin-karumba::git+file://$GITHUB_WORKSPACE#commit=$GITHUB_SHA\")|" $build/PKGBUILD
+          chown -R builder: $build
+          chmod -R a+rX "$GITHUB_WORKSPACE"
+          sudo -u builder git config --global --add safe.directory '*'
+          cd $build && sudo -u builder makepkg -s --noconfirm
+      - name: Install the package
+        run: |
+          mkdir -p dist
+          cp /home/builder/build/twin-karumba-[0-9]*-x86_64.pkg.tar.zst dist/twin-karumba-arch-x86_64.pkg.tar.zst
+          pacman -U --noconfirm dist/twin-karumba-arch-x86_64.pkg.tar.zst
+          pacman -Ql twin-karumba
+          desktop-file-validate /usr/share/applications/twin-karumba.desktop
+      - name: Play
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 &
+          sleep 3
+          TK_WINDOWED=1 TK_LEVEL=4 TK_PLAY=1 TK_AUTOPILOT=1 TK_QUIT=12 TK_SHOTS="10:$PWD/shot.png" \
+            LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 timeout 120 twin-karumba
+          test -s shot.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twin-karumba-arch
+          path: dist/*.pkg.tar.zst
+
   # the browser version: a folder for any static web server. It's kept as a workflow
   # artifact only (it isn't named twin-karumba-*, so the release below leaves it out)
   web:
@@ -165,7 +268,7 @@ jobs:
 
   # one release, made after all the builds, so the jobs don't race to create it
   release:
-    needs: [build, android]
+    needs: [build, android, rpm, arch]
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/release'
     runs-on: ubuntu-latest
     steps:
@@ -196,11 +299,13 @@ jobs:
         run: |
           tag="${{ steps.tag.outputs.tag }}"
           {
-            echo "Beta build of Twin Karumba: levels 1 to 3, for 1 or 2 players."
+            echo "Beta build of Twin Karumba: levels 1 to 4, for 1 or 2 players."
             echo "Each download is a single program with everything built in."
             echo "- Windows: unzip and run twin-karumba.exe (not signed yet: More info, Run anyway)."
             echo "- macOS (Apple Silicon and Intel): unzip and open Twin Karumba (first time: right-click, Open)."
-            echo "- Linux (x86-64): unpack and run ./twin-karumba."
+            echo "- Arch Linux: sudo pacman -U twin-karumba-arch-x86_64.pkg.tar.zst"
+            echo "- Fedora, OpenMandriva, openSUSE: install twin-karumba-linux-x86_64.rpm"
+            echo "- Other Linux (x86-64): unpack the tar.gz and run ./twin-karumba."
             echo "- Android (8.0+, 64-bit): open twin-karumba-android.apk on the phone and allow installing it."
             echo "- Or play in the browser: https://nelg.github.io/twin-karumba/play/"
             echo
