@@ -3,6 +3,7 @@
 
 mod assets;
 mod audio;
+mod codes;
 mod det;
 mod fx;
 mod game;
@@ -616,6 +617,7 @@ async fn main() {
     // the run being played is recorded; `watch`: a recording being played back instead
     let mut rec = replay::Recorder::default();
     let hall = hall::Hall::new(&tuning);
+    let codes = codes::Codes::load(game::LEVELS);
     let menu_rows = if hall.url.is_empty() { WORLD_HALL } else { WORLD_HALL + 1 };
     let mut menu_at = (ONE_PLAYER, 1); // where the start menu was left: the row, and the level to start at
     // how this game is being flown (test switches don't make a clean run)
@@ -811,10 +813,11 @@ async fn main() {
                     }
                     if code.len() == 4 {
                         numpad = false;
-                        match game::LEVEL_CODES.iter().find(|c| c.1 == code.as_str()) {
-                            Some(&(l, _)) => {
+                        match codes.level(code) {
+                            Some(l) => {
                                 *start_level = l;
                                 *sel = ONE_PLAYER;
+                                *bad = 0.0;
                                 sfx.play("extra-life", 0.7);
                             }
                             None => {
@@ -1276,7 +1279,8 @@ async fn main() {
                         draw_angle_choice(game, &sprites, clock, &tc);
                     }
                 }
-                game.draw_message();
+                // (somebody else's run doesn't give away this device's codes)
+                game.draw_message(if watch.is_some() { None } else { codes.of(game.level_no + 1) });
                 if let Phase::Over(t) = game.phase {
                     run::draw_medal_help(296.0, t);
                 }

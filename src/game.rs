@@ -570,8 +570,8 @@ pub struct Walker {
     pub inside: bool,
 }
 
-/// Codes typed on the start screen: (level, code).
-pub const LEVEL_CODES: [(usize, &str); 4] = [(2, "4721"), (3, "8352"), (4, "6194"), (5, "3057")];
+/// How many levels the game has.
+pub const LEVELS: usize = 5;
 
 const TAKEOFF_S: f32 = 3.0;
 const LAND_Y: f32 = 30.0; // heli centre above the ground when sitting on its wheels
@@ -5307,7 +5307,8 @@ impl Game {
         crate::pixel::draw_text_px(&msg[2], x + 34.0, y + 32.0, 1.0, WHITE, None);
     }
 
-    pub fn draw_message(&self) {
+    /// `code`: what starts the next level from the start screen (None: not shown).
+    pub fn draw_message(&self, code: Option<&str>) {
         self.draw_radio();
         if let Some((m, t)) = &self.message {
             if *t > 0.3 || ((t * 20.0) as i32) % 2 == 0 {
@@ -5331,14 +5332,14 @@ impl Game {
                 }
                 let next = self.level_no + 1;
                 if t > 1.2 {
-                    if let Some(&(_, code)) = LEVEL_CODES.iter().find(|c| c.0 == next) {
+                    if let Some(code) = code {
                         draw_text_px_centered(&format!("LEVEL {next} CODE"), SCREEN_W / 2.0, 214.0, 2.0, WHITE, sh);
                         let blink = t < 3.0 && ((t * 6.0) as i32) % 2 == 1;
                         if !blink {
                             draw_text_px_centered(code, SCREEN_W / 2.0, 234.0, 6.0, Color::new(0.4, 1.0, 0.5, 1.0), sh);
                         }
                         draw_text_px_centered(&format!("PRESS FIRE FOR LEVEL {next}"), SCREEN_W / 2.0, 280.0, 1.0, Color::new(0.8, 0.85, 1.0, 1.0), None);
-                    } else {
+                    } else if next > LEVELS {
                         // that was the last one
                         draw_text_px_centered("ALL FIVE BASES ARE SAFE", SCREEN_W / 2.0, 226.0, 3.0, crate::hud::GALLIUM[0], sh);
                         draw_text_px_centered("PRESS FIRE", SCREEN_W / 2.0, 280.0, 1.0, Color::new(0.8, 0.85, 1.0, 1.0), None);

@@ -20,6 +20,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # every device gets its own level codes; builds made anywhere else have fixed ones (src/codes.rs)
+  TK_RANDOM_CODES: 1
+
 jobs:
   build:
     strategy:
@@ -204,9 +208,10 @@ jobs:
         run: |
           Xvfb :99 -screen 0 1280x720x24 &
           sleep 3
-          TK_WINDOWED=1 TK_LEVEL=4 TK_PLAY=1 TK_AUTOPILOT=1 TK_QUIT=12 TK_SHOTS="10:$PWD/shot.png" \
+          XDG_DATA_HOME="$PWD/data" TK_WINDOWED=1 TK_LEVEL=4 TK_PLAY=1 TK_AUTOPILOT=1 TK_QUIT=12 TK_SHOTS="10:$PWD/shot.png" \
             LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 timeout 120 twin-karumba
           test -s shot.png
+          test -s data/twin-karumba/level-codes.txt # made with random level codes
 
   arch:
     runs-on: ubuntu-latest
@@ -228,7 +233,7 @@ jobs:
           chown -R builder: $build
           chmod -R a+rX "$GITHUB_WORKSPACE"
           sudo -u builder git config --global --add safe.directory '*'
-          cd $build && sudo -u builder makepkg -s --noconfirm
+          cd $build && sudo -u builder env TK_RANDOM_CODES=$TK_RANDOM_CODES makepkg -s --noconfirm
       - name: Install the package
         run: |
           mkdir -p dist
@@ -240,9 +245,10 @@ jobs:
         run: |
           Xvfb :99 -screen 0 1280x720x24 &
           sleep 3
-          TK_WINDOWED=1 TK_LEVEL=4 TK_PLAY=1 TK_AUTOPILOT=1 TK_QUIT=12 TK_SHOTS="10:$PWD/shot.png" \
+          XDG_DATA_HOME="$PWD/data" TK_WINDOWED=1 TK_LEVEL=4 TK_PLAY=1 TK_AUTOPILOT=1 TK_QUIT=12 TK_SHOTS="10:$PWD/shot.png" \
             LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 timeout 120 twin-karumba
           test -s shot.png
+          test -s data/twin-karumba/level-codes.txt # made with random level codes
       - uses: actions/upload-artifact@v4
         with:
           name: twin-karumba-arch

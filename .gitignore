@@ -3,6 +3,7 @@
 /hiscore.txt
 /dist
 hiscores.txt
+level-codes.txt
 /level*.run
 
 hall/.wrangler/
