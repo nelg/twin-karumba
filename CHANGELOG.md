@@ -1,5 +1,13 @@
 # Changes
 
+## v0.5.2: Your own level codes
+
+- **Level codes are different on every device,** so they can't be passed around. The game makes
+  them at its first start and keeps them. Codes from earlier versions no longer work: finish a
+  level again to see the code for the next one.
+- Watching someone's run doesn't show any codes.
+- Builds you make yourself have fixed codes for testing, unless compiled with `TK_RANDOM_CODES=1`.
+
 ## v0.5.1: Watch the hall of fame
 
 - **Watch runs in the game.** Pick anyone in the world hall of fame and press fire (or tap
