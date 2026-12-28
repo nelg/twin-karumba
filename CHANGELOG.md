@@ -1,5 +1,13 @@
 # Changes
 
+## v0.5.3: Every stage counts
+
+- **A level only counts for the hall of fame if you fly all of its stages.** Skip to a stage and
+  that level isn't kept, and the run can't win gold or silver. The levels after it count
+  again, for bronze, if you fly every stage of them.
+- The pause menu (touch) and the end of the level say so.
+- Fixed: pressing the number of a stage the level doesn't have no longer counts as skipping.
+
 ## v0.5.2: Your own level codes
 
 - **Level codes are different on every device,** so they can't be passed around. The game makes

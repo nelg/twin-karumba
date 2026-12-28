@@ -13,8 +13,12 @@ use macroquad::prelude::*;
 pub struct Run {
     /// started from a level code
     pub code: bool,
-    /// jumped to a section, or used a test switch
+    /// jumped to a stage, in any level
     pub skipped: bool,
+    /// jumped to a stage in the level being flown (or the last one that was)
+    pub skipped_here: bool,
+    /// used a test switch
+    pub test: bool,
     /// ships lost, by both players
     pub deaths: u32,
     /// lives earned, by both players
@@ -34,13 +38,30 @@ impl Run {
         self.earned += g.earned;
         self.left += g.pilots_left();
         self.secs += g.time;
-        self.skipped |= g.god;
+        self.test |= g.god;
         self.scores = g.scores();
+    }
+
+    /// The player jumped to a stage: this level doesn't count, and what's left of the run is
+    /// like one from a level code.
+    pub fn skip(&mut self) {
+        self.skipped = true;
+        self.skipped_here = true;
+    }
+
+    /// The next level starts: it counts again if all of its stages are flown.
+    pub fn next_level(&mut self) {
+        self.skipped_here = false;
+    }
+
+    /// Does the level being flown count for the hall of fame? Only with every stage flown.
+    pub fn level_counts(&self) -> bool {
+        !self.skipped_here && !self.test
     }
 
     /// From level 1 to the end with no codes and no jumps.
     pub fn full(&self) -> bool {
-        !self.code && !self.skipped
+        !self.code && !self.skipped && !self.test
     }
 
     /// No more ships lost than lives earned: lives go on from level to level, so at the end
@@ -51,8 +72,8 @@ impl Run {
 
     pub fn medal(&self) -> Option<Medal> {
         match self {
-            r if r.skipped => None,
-            r if r.code => Some(Medal::Bronze),
+            r if !r.level_counts() => None,
+            r if !r.full() => Some(Medal::Bronze),
             r if !r.lives_kept() || r.left > 0 => Some(Medal::Silver),
             _ => Some(Medal::Gold),
         }
@@ -88,7 +109,7 @@ impl Medal {
         match self {
             Medal::Gold => ["THE WHOLE GAME IN 1 RUN, NO LEVEL CODES,", "3 OR MORE LIVES LEFT (2 PLAYERS: 6), SAVE EVERY PILOT"],
             Medal::Silver => ["THE WHOLE GAME IN 1 RUN, NO LEVEL CODES", ""],
-            Medal::Bronze => ["EVERY LEVEL FINISHED, WITH LEVEL CODES", ""],
+            Medal::Bronze => ["EVERY LEVEL FINISHED, WITH LEVEL CODES,", "AND NO STAGES SKIPPED IN ANY OF THEM"],
         }
     }
 
@@ -218,7 +239,7 @@ pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
 
     // how it was flown: these three decide the medal
     let rows = [
-        ("NO LEVEL CODES", run.full(), if run.code { "STARTED FROM A LEVEL CODE".into() } else if run.skipped { "SKIPPED AHEAD".into() } else { "FLOWN FROM LEVEL 1 TO THE END".to_string() }),
+        ("NO LEVEL CODES", run.full(), if run.code { "STARTED FROM A LEVEL CODE".into() } else if !run.full() { "SKIPPED STAGES".into() } else { "FLOWN FROM LEVEL 1 TO THE END".to_string() }),
         (if run.scores.len() > 1 { "6 OR MORE LIVES LEFT" } else { "3 OR MORE LIVES LEFT" }, run.lives_kept(), if run.deaths == 0 { "NO SHIPS LOST".into() } else { format!("SHIPS LOST: {}   LIVES EARNED: {}", run.deaths, run.earned) }),
         ("NO PILOT LEFT BEHIND", run.left == 0, match run.left { 0 => "EVERYONE IS HOME".into(), 1 => "1 PILOT LEFT BEHIND".into(), d => format!("{d} PILOTS LEFT BEHIND") }),
     ];
@@ -245,6 +266,7 @@ pub fn draw_winner(run: &Run, sp: &Sprites, scale: f32, t: f32, watched: bool) {
             Medal::Gold if run.legendary() => "THE BEST THERE IS",
             Medal::Gold => "FOR THE LEGENDARY BADGE: DON'T LOSE A SHIP",
             Medal::Silver => "FOR GOLD: HAVE 3 LIVES LEFT (2 PLAYERS: 6), SAVE EVERY PILOT",
+            Medal::Bronze if run.skipped => "FOR SILVER: FLY EVERY STAGE, FROM LEVEL 1, WITHOUT A CODE",
             Medal::Bronze => "FOR SILVER: START FROM LEVEL 1, WITHOUT A CODE",
         };
         draw_text_px_centered(next, x, 510.0, 1.0, WHITE, None);
@@ -287,6 +309,23 @@ mod tests {
         assert_eq!(Run { deaths: 3, earned: 2, ..run.clone() }.medal(), Some(Medal::Silver));
         assert_eq!(Run { left: 1, ..run.clone() }.medal(), Some(Medal::Silver));
         assert_eq!(Run { code: true, ..run.clone() }.medal(), Some(Medal::Bronze));
-        assert_eq!(Run { skipped: true, ..run }.medal(), None);
+        assert_eq!(Run { test: true, ..run }.medal(), None);
+    }
+
+    /// A level only counts if all its stages were flown, and the run is never more than bronze.
+    #[test]
+    fn skipped_stages() {
+        let mut run = Run::default();
+        assert!(run.level_counts() && run.full());
+        run.skip();
+        assert!(!run.level_counts());
+        assert_eq!(run.medal(), None);
+        run.next_level();
+        assert!(run.level_counts() && !run.full());
+        assert_eq!(run.medal(), Some(Medal::Bronze));
+        run.test = true;
+        run.next_level();
+        assert!(!run.level_counts());
+        assert_eq!(run.medal(), None);
     }
 }

@@ -622,7 +622,7 @@ async fn main() {
     let mut menu_at = (ONE_PLAYER, 1); // where the start menu was left: the row, and the level to start at
     // how this game is being flown (test switches don't make a clean run)
     let test_run = ["TK_PLAY", "TK_START_SECTION", "TK_GALLIUM", "TK_LASER", "TK_LASER_ANGLE"].iter().any(|o| platform::option(o).is_some());
-    let mut run = run::Run { skipped: test_run, ..Default::default() };
+    let mut run = run::Run { test: test_run, ..Default::default() };
     let mut acts = 0u8; // what happens before the next frame (replay::LAUNCH ...)
     let mut watch: Option<Watch> = None;
     let mut hall_left: Option<world::World> = None; // the hall, while a run from it plays
@@ -850,7 +850,7 @@ async fn main() {
                     } else if start && *t > 0.4 {
                         sfx.play("checkpoint", 0.7);
                         music.level = *start_level;
-                        run = run::Run { code: *start_level > 1, skipped: test_run, ..Default::default() };
+                        run = run::Run { code: *start_level > 1, test: test_run, ..Default::default() };
                         next = Some(start_game(&cfg, &levels, &mut rec, *start_level - 1, *sel == TWO_PLAYERS, hiscore, None));
                     }
                 }
@@ -1061,7 +1061,7 @@ async fn main() {
                     } else if let Some(i) = touch::section_pads(game.sections.len()).iter().position(|pd| pd.hit(&tc.taps)) {
                         // beta: jump to that section and play on
                         game.jump_to_section(i + 1, level);
-                        run.skipped = true;
+                        run.skip();
                         *paused = false;
                     }
                 }
@@ -1071,7 +1071,7 @@ async fn main() {
                 // debug: F4 blows up the laser bank
                 if is_key_pressed(KeyCode::F4) {
                     game.debug_bank = true;
-                    run.skipped = true;
+                    run.skip();
                 }
                 // debug: F3 swaps to level 2's music (Fifth Rotor) and back
                 if is_key_pressed(KeyCode::F3) {
@@ -1085,9 +1085,9 @@ async fn main() {
                     (KeyCode::Key0, KeyCode::Kp0), // 0 = section 10
                 ];
                 for (i, &(a, b)) in digits.iter().enumerate() {
-                    if is_key_pressed(a) || is_key_pressed(b) {
+                    if i < game.sections.len() && (is_key_pressed(a) || is_key_pressed(b)) {
                         game.jump_to_section(i + 1, level);
-                        run.skipped = true;
+                        run.skip();
                     }
                 }
                 if !*paused {
@@ -1154,12 +1154,13 @@ async fn main() {
                         Phase::Landing(_) if game.code_t > 8.0 || (game.code_t > 1.8 && fire_now) => {
                             run.add(game);
                             run.touch |= tc.enabled;
-                            if !run.skipped || hall.test {
+                            if run.level_counts() || hall.test {
                                 let two = game.players[1].joined;
                                 let piece = history::Piece { points: rec.points(game), two, deaths: game.deaths, earned: game.earned, left: game.pilots_left(), secs: game.time, file: rec.level_file() };
                                 history::keep(*lvl, &piece, &levels);
                             }
                             if *lvl + 1 < levels.len() {
+                                run.next_level();
                                 let [a, b] = &game.players;
                                 let carry = game::Carry { scores: [a.score, b.score], lives: Some([a.lives, if b.joined { b.lives } else { cfg.lives }]) };
                                 music.level = *lvl + 2;
@@ -1281,6 +1282,9 @@ async fn main() {
                 }
                 // (somebody else's run doesn't give away this device's codes)
                 game.draw_message(if watch.is_some() { None } else { codes.of(game.level_no + 1) });
+                if game.code_t > 1.2 && watch.is_none() && run.skipped_here {
+                    draw_text_px_centered("STAGES SKIPPED: THIS LEVEL DOESN'T COUNT FOR THE HALL OF FAME", SCREEN_W / 2.0, 290.0, 1.0, Color::new(1.0, 0.6, 0.45, 1.0), None);
+                }
                 if let Phase::Over(t) = game.phase {
                     run::draw_medal_help(296.0, t);
                 }
@@ -1300,6 +1304,7 @@ async fn main() {
                         }
                         let secs = touch::section_pads(if watch.is_some() { 0 } else { game.sections.len() });
                         if !secs.is_empty() {
+                            draw_text_px_centered("A LEVEL WITH SKIPPED STAGES DOESN'T COUNT FOR THE HALL OF FAME", SCREEN_W / 2.0, 464.0, 1.0, WHITE, Some(BLACK));
                             draw_text_px_centered("SKIP TO SECTION (BETA)", SCREEN_W / 2.0, 476.0, 2.0, Color::new(1.0, 0.85, 0.4, 1.0), Some(BLACK));
                         }
                         for (i, pd) in secs.iter().enumerate() {

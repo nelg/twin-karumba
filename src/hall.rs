@@ -130,9 +130,10 @@ impl Hall {
         Hall { test: local.is_some(), url: local.unwrap_or_else(|| tuning.s("hall.url", "")), page: tuning.s("hall.page", "") }
     }
 
-    /// May this run go in? (Runs with debug jumps or test switches don't.)
+    /// May this run go in? Not if stages of its last level were skipped, or with test switches.
+    /// (Skipped stages in an earlier level: then the best run of each level goes in.)
     pub fn takes(&self, run: &Run) -> bool {
-        !self.url.is_empty() && (!run.skipped || self.test)
+        !self.url.is_empty() && (run.level_counts() || self.test)
     }
 }
 
@@ -174,8 +175,8 @@ pub fn pads() -> [Pad; 2] {
 }
 
 impl Publish {
-    /// `file`: the recording. A run from a level code is only part of the game: then the
-    /// best run of each level goes in. They all have to be on this device.
+    /// `file`: the recording. A run from a level code, or with skipped stages, is only
+    /// part of the game: then the best run of each level goes in. They all have to be on this device.
     pub fn new(run: Run, mut file: Vec<u8>, levels: &[Level], name: Option<String>) -> Publish {
         let mut entry = run.clone();
         let mut joined = false;
@@ -290,7 +291,7 @@ impl Publish {
             Step::Missing(levels) => {
                 draw_text_px_centered("ALMOST THERE", cx, 170.0, 4.0, WHITE, sh);
                 draw_text_px_centered(&format!("TO GET IN, ALSO FINISH {}", level_list(levels)), cx, 224.0, 2.0, medal.color(), sh);
-                draw_text_px_centered("THE HALL NEEDS A FINISHED RUN OF EVERY LEVEL ON THIS DEVICE.", cx, 262.0, 1.0, soft, None);
+                draw_text_px_centered("THE HALL NEEDS A FINISHED RUN OF EVERY LEVEL ON THIS DEVICE, WITH NO STAGES SKIPPED.", cx, 262.0, 1.0, soft, None);
                 draw_text_px_centered("YOUR BEST RUN OF EACH LEVEL IS KEPT. THEN FINISH THE LAST LEVEL AGAIN TO PUBLISH.", cx, 276.0, 1.0, soft, None);
                 ("OK", "")
             }
