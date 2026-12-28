@@ -399,9 +399,12 @@ pub fn pause_pads(sound_on: bool, crt_on: bool) -> [Pad; 4] {
     ]
 }
 
-/// Beta builds: the touch pause menu has a row of section buttons to jump to any
-/// section of the level (like the 1-9, 0 keys). Set to false for real releases.
-pub const SECTION_SKIP: bool = true;
+/// Players may skip to any section of a level, with the 1-9, 0 keys or the buttons in the
+/// touch pause menu. On, unless compiled with `TK_NO_SECTION_SKIP=1` in the environment.
+pub const SECTION_SKIP: bool = match option_env!("TK_NO_SECTION_SKIP") {
+    Some(off) => !matches!(off.as_bytes(), b"1"),
+    None => true,
+};
 
 /// The pause menu's section row (beta, see SECTION_SKIP): one small button per
 /// section, labelled 1..n, under the other buttons.

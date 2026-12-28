@@ -1077,7 +1077,7 @@ async fn main() {
                 if is_key_pressed(KeyCode::F3) {
                     music.level = if music.level == 1 { 2 } else { 1 };
                 }
-                // debug: 1-9 and 0 (= 10) on the top row or keypad jump to that section
+                // 1-9 and 0 (= 10) on the top row or keypad jump to that section
                 let digits = [
                     (KeyCode::Key1, KeyCode::Kp1), (KeyCode::Key2, KeyCode::Kp2), (KeyCode::Key3, KeyCode::Kp3),
                     (KeyCode::Key4, KeyCode::Kp4), (KeyCode::Key5, KeyCode::Kp5), (KeyCode::Key6, KeyCode::Kp6),
@@ -1085,7 +1085,7 @@ async fn main() {
                     (KeyCode::Key0, KeyCode::Kp0), // 0 = section 10
                 ];
                 for (i, &(a, b)) in digits.iter().enumerate() {
-                    if i < game.sections.len() && (is_key_pressed(a) || is_key_pressed(b)) {
+                    if touch::SECTION_SKIP && i < game.sections.len() && (is_key_pressed(a) || is_key_pressed(b)) {
                         game.jump_to_section(i + 1, level);
                         run.skip();
                     }

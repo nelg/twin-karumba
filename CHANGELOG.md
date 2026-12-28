@@ -7,6 +7,7 @@
   again, for bronze, if you fly every stage of them.
 - The pause menu (touch) and the end of the level say so.
 - Fixed: pressing the number of a stage the level doesn't have no longer counts as skipping.
+- Builds you make yourself can leave out skipping: compile with `TK_NO_SECTION_SKIP=1`.
 
 ## v0.5.2: Your own level codes
 
