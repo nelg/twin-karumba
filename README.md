@@ -61,7 +61,7 @@ python3 -m http.server -d dist/web 8000    # then open http://localhost:8000
 
 Hold fire for the cannon and hold bomb to keep dropping torpedoes as they reload. P2 can drop in any time by pressing their fire key.
 
-Debug keys: **1** to **9** (top row or keypad) jump to that section. **F3** swaps the music to level 2's song (Fifth Rotor) and back.
+Debug keys: **1** to **9** (top row or keypad) jump to that section. A level with a jump in it doesn't count for the hall of fame. Compile with `TK_NO_SECTION_SKIP=1` in the environment to leave out skipping, both these keys and the buttons in the touch pause menu. **F3** swaps the music to level 2's song (Fifth Rotor) and back.
 
 The title logo is the chrome style; set `title.logo` to `sunset` in tuning.json for the sunset racer one. The game opens full screen in CRT mode. Other keys: **V** or **F2** toggles CRT mode, **N** toggles sound, **P** pauses, **F11** toggles full screen, **Esc** returns to the title (or quits from the title).
 

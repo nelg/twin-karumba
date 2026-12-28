@@ -45,7 +45,7 @@ a change, run `npx wrangler deploy` again; the runs stay.
   the help of level codes. Within a medal, the highest score comes first.
 - **Bronze recordings:** the game keeps the highest scoring run of each level on the player's
   device, and joins them into one recording. Nobody gets in without a finished run of every
-  level. Kept runs survive updates, unless the level or the rules of the game change.
+  level. A level where the player skipped to a stage isn't kept. Kept runs survive updates, unless the level or the rules of the game change.
 - **What it keeps:** name, score, ships lost, lives earned, pilots left behind, time, platform, date and the recording, and the
   country, social name and video that the player adds. All of it is public. It doesn't keep
   addresses: to limit runs per day it counts a hash that changes daily.

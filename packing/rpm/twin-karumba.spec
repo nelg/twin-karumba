@@ -3,7 +3,7 @@
 # The game is one executable with everything built in, so one RPM fits them all
 # when it's built on a distribution with an older glibc (the GitHub build uses
 # AlmaLinux 9). To build it yourself, in the project folder:
-#     version=0.5.2
+#     version=0.5.3
 #     mkdir -p ~/rpmbuild/SOURCES
 #     git archive --prefix=twin-karumba-$version/ -o ~/rpmbuild/SOURCES/twin-karumba-$version.tar.gz HEAD
 #     rpmbuild -bb packing/rpm/twin-karumba.spec
@@ -14,7 +14,7 @@
 %global _build_id_links none
 
 Name:           twin-karumba
-Version:        0.5.2
+Version:        0.5.3
 Release:        1
 Summary:        Side-scrolling arcade shooter with a twin-rotor heli gunship
 License:        LicenseRef-Twin-Karumba-Beta
@@ -60,6 +60,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/twin-karumba.desktop
 %{_datadir}/icons/hicolor/*/apps/twin-karumba.png
 
 %changelog
+* Mon Dec 28 2026 Glen Ogilvie <nelg@users.noreply.github.com> - 0.5.3-1
+- Levels with skipped stages don't count for the hall of fame
+
 * Sun Dec 27 2026 Glen Ogilvie <nelg@users.noreply.github.com> - 0.5.2-1
 - Level codes are different on every device
 
